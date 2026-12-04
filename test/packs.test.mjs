@@ -19,11 +19,13 @@ const repo = (files) => {
   return dir;
 };
 
-test("пакеты по стеку: Node — ts; с react или next — ещё react; Python — python; неизвестный — ничего", () => {
+test("пакеты по стеку: Node — ts; с react или next — ещё react; Python — python; Go — go; Rust — rust; неизвестный — ничего", () => {
   const names = (files) => stackPacks(detectStack(repo(files))).map((p) => p.name);
   assert.deepEqual(names({ "package.json": JSON.stringify({ devDependencies: { vitest: "4" } }) }), ["ts"]);
   assert.deepEqual(names({ "package.json": JSON.stringify({ dependencies: { next: "15", react: "19" } }) }), ["ts", "react"]);
   assert.deepEqual(names({ "pyproject.toml": "[project]\n" }), ["python"]);
+  assert.deepEqual(names({ "go.mod": "module example.com/app\n" }), ["go"]);
+  assert.deepEqual(names({ "Cargo.toml": '[package]\nname = "app"\n' }), ["rust"]);
   assert.deepEqual(names({ "README.md": "" }), []);
 });
 

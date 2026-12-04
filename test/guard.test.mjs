@@ -78,8 +78,9 @@ test("ведущий конвейера не пишет код и тесты: н
   assert.match(run({ tool_name: "Write", tool_input: { file_path: "openspec/changes/x/acceptance.md", content: "" } }, PIPE), /test-author/);
 });
 
-test("ведущий конвейера правит спеку, пишет во /tmp, гоняет проверки и коммитит", () => {
+test("ведущий конвейера правит спеку, durable state, пишет во /tmp, гоняет проверки и коммитит", () => {
   assert.equal(run({ tool_name: "Edit", tool_input: { file_path: `${cwd}/openspec/changes/x/tasks.md`, old_string: "[ ]", new_string: "[x]" } }, PIPE), null);
+  assert.equal(run({ tool_name: "Write", tool_input: { file_path: `${cwd}/.agentic-sdlc/state/app-1.json`, content: "{}" } }, PIPE), null);
   assert.equal(run({ tool_name: "Write", tool_input: { file_path: "/tmp/pr-body.md", content: "x" } }, PIPE), null);
   assert.equal(run({ tool_name: "Bash", tool_input: { command: "cat > /tmp/app44-pr.md <<'EOF'\nтекст\nEOF" } }, PIPE), null);
   assert.equal(run({ tool_name: "Bash", tool_input: { command: "bun run typecheck > /tmp/tc.txt 2>&1; echo rc=$?" } }, PIPE), null);

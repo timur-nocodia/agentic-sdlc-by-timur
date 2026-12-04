@@ -42,60 +42,49 @@
 
 ### P1 — Состояние, возобновляемость и качество контекста (State, Context & Verification)
 
-4. **Явная машина состояний и возобновляемость (Durable Workflow State)**
-   - *Сейчас:* состояние прохождения этапов (`Спека` → `Тесты` → `Код` → `Приёмка` → `Архив` → `PR`) живёт в контекстном окне ведущего и временных `TaskCreate`. При сбое, компакции контекста или таймауте сессия теряет точный прогресс.
-   - *Улучшение:* хранить лёгкий checkpoint-артефакт (`.openspec/state/<change>.json` или статус в `tasks.md` + метаданные коммита тестов и числа кругов аудита), чтобы любая новая сессия детерминированно продолжала работу с места остановки без дублирования коммитов и повторной генерации тестов.
+4. **Явная машина состояний и возобновляемость (Durable Workflow State)** ✅ *(реализовано в v2.0)*
+   - Добавлен модуль `lib/state.mjs` и CLI `agentic-sdlc state <init|show|set|audit|list>`: чекпоинты хранятся в `.agentic-sdlc/state/<id>.json` с детерминированным `resumeHint` и авто-эскалацией после 3 кругов возврата с приёмки.
 
-5. **Контекстная инженерия и «карта радиуса поражения» (Blast-Radius & Repo Map)**
-   - *Сейчас:* субагенты каждый раз заново исследуют репозиторий через `Grep`/`Glob`, что тратит ходы и приводит к context starvation в крупных монорепах.
-   - *Улучшение:* добавить шаг генерации компактной карты архитектуры и графа зависимостей модулей (или интеграцию с MCP/LSP — TypeScript/Pyright/Gopls) для `implementer`, `test-auditor` и `review.yml`, чтобы агент видел downstream-влияние изменений *до* правки кода.
+5. **Контекстная инженерия и «карта радиуса поражения» (Blast-Radius & Repo Map)** *(v2.1+)*
+   - *Идея на будущее:* добавить опциональную генерацию графа зависимостей модулей (или LSP/MCP-интеграцию — TypeScript/Pyright/Gopls) для крупных монореп.
 
-6. **Кросс-модельное состязательное ревью (Cross-Model Verification)**
-   - *Сейчас:* автор, приёмщик, ревьюер и состязательный тестировщик принадлежат одному семейству моделей (Claude). Исследования показывают корреляцию «слепых зон» внутри одного семейства.
-   - *Улучшение:* сделать модель/провайдер для `adversarial.yml` и/или `review.yml` подключаемым (например, опциональный режим ревью через Codex / Gemini CLI / OpenAI API), сохранив Claude по умолчанию для простоты старта.
+6. **Кросс-модельное состязательное ревью (Cross-Model Verification)** ✅ *(реализовано в v2.0)*
+   - В `adversarial.yml` добавлена переменная `ADVERSARIAL_PROVIDER` (`claude` по умолчанию, `codex` с `OPENAI_API_KEY`, `gemini` с `GEMINI_API_KEY`) с единым промптом и единым детерминированным контрактом отчёта `adversarial-tests/result.json`.
 
-7. **Расширение `mutation-check.mjs` до AST-уровня и многопоточного прогона**
-   - *Сейчас:* мутации строковые (regex по операторам) и выполняются последовательно; ограничение — `MUTATION_MAX=40`.
-   - *Улучшение:*
-     - добавить мутации граничных условий (`+ 1` / `- 1`, `return null`, удаление раннего `return`, инверсия `!cond`);
-     - поддержать параллельный прогон мутантов во временных worktree/копиях (ускорение в 3–4× на больших PR);
-     - добавить автодетект нативных инструментов (Stryker для JS/TS, mutmut для Python, cargo-mutants для Rust), если они установлены в проекте.
+7. **Расширение `mutation-check.mjs` до граничных мутаций и многопоточного прогона** ✅ *(реализовано в v2.0)*
+   - Добавлены граничные и контрольные мутации (`if (!cond)` → `if (cond)`, `return 0` → `return 1`), параллельный пул worktree-воркеров (`MUTATION_WORKERS`) и автодетект нативных инструментов (`Stryker`, `mutmut`, `cargo-mutants`).
 
 ---
 
 ### P2 — Мульти-агентность, платформы и наблюдаемость (DX & Observability)
 
-8. **Адаптеры под разные агентские среды (Multi-Harness Portability)**
-   - *Сейчас:* ядро настроено под Claude Code (`.claude/agents/`, `.claude/hooks/guard.mjs`), а OpenSpec инициализируется под `claude,codex`.
-   - *Улучшение:* вынести описание ролей (`test-author`, `implementer`, `test-auditor`) в нейтральный формат `agents/*.yaml` и генерировать конфиги для **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI / Antigravity** и **Cursor** из одного источника.
+8. **Адаптеры под разные агентские среды (Multi-Harness Portability)** ✅ *(реализовано в v2.0)*
+   - Модуль `lib/harnesses.mjs` и команда `agentic-sdlc export-agents --target codex,gemini,cursor|all` (и ключ `--harnesses` в `init`) генерируют нативные конфиги для OpenAI Codex, Gemini CLI / Antigravity и Cursor из единого источника ролей.
 
-9. **Интеграция с OpenTelemetry и дашборд SLO агентов**
-   - *Сейчас:* `runtime/session-stats.py` парсит локальные JSONL-логи в Markdown-таблицу.
-   - *Улучшение:* добавить экспорт метрик Agentic SDLC (First-Pass Acceptance Rate, число кругов `test-auditor`, Mutation Score, доля авто-фиксов ревьюера, стоимость и время до зелёного PR) в JSON/CSV и GitHub Step Summary — это позволит измерять реальный ROI и ловить деградацию моделей после их обновлений.
+9. **Наблюдаемость и метрики SLO агентов** ✅ *(реализовано в v2.0)*
+   - Модуль `lib/metrics.mjs` и команда `agentic-sdlc metrics [--since ...] [--json]` считают First-Pass Acceptance Rate, среднее число кругов `test-auditor`, долю авто-фиксов ревьюера, ретро-обновлений и покрытие provenance trailers; в `runtime/session-stats.py` добавлен `--json`.
 
-10. **AI Provenance и аудит-трейл (Compliance)**
-    - *Сейчас:* нет единой машиночитаемой метки происхождения коммитов и решений агентов.
-    - *Улучшение:* опциональные Git trailers (`Agent-Role: implementer`, `Spec-Change: <name>`, `Auditor-Verdict: PASS`, `Model: ...`) для прозрачного аудита, откатов и аналитики качества по ролям и моделям.
+10. **AI Provenance и аудит-трейл (Compliance)** ✅ *(реализовано в v2.0)*
+    - В `sdlc-flow`, `test-author`, `implementer` и `lib/metrics.mjs` внедрены стандартные Git trailers (`Agent-Role:`, `Spec-Change:`, `Auditor-Verdict:`, `Model:`).
 
 11. **Команда `agentic-sdlc doctor` и пресеты сложности (`lite` / `standard` / `strict`)** ✅ *(реализовано в v1.1)*
     - **`--preset lite`:** `AGENTS.md`, навыки, субагенты, `ci.yml`, `review.yml`, `guard.mjs`.
     - **`--preset standard` (по умолчанию):** полный OpenSpec + приёмочные гейты + `mutation.yml` (60%) + `review.yml` + `retro.yml`.
-    - **`--preset strict`:** + `adversarial.yml` и строгий `MUTATION_MIN=75%`.
-    - **`agentic-sdlc doctor`:** 12 проверок, включая живой smoke-тест `guard.mjs`, поиск неразрешённых `{{…}}`, проверку лимитов `review.yml` и удалённых настроек GitHub (`--json` для CI).
+    - **`--preset strict`:** + `adversarial.yml`, строгий `MUTATION_MIN=75%` и обязательный `skills.lock.json`.
+    - **`agentic-sdlc doctor`:** 13 проверок, включая SHA-256 целостность `skills.lock.json`, живой smoke-тест `guard.mjs`, поиск неразрешённых `{{…}}`, проверку лимитов `review.yml` и удалённых настроек GitHub (`--json` для CI).
 
-12. **Расширение экосистемы стеков и E2E / UI-приёмки**
-    - *Сейчас:* из коробки детектятся Node/TS/Bun, Python, Go, Rust; приёмочные тесты — unit/integration уровня.
-    - *Улучшение:*
-      - пакеты навыков `packs/go`, `packs/rust`, `packs/java`;
-      - опциональный гейт визуальной/браузерной приёмки (Playwright / Chrome DevTools MCP) для фронтенд-проектов, когда сценарий OpenSpec затрагивает UI.
+12. **Расширение экосистемы стеков и E2E / UI-приёмки** *(стеки Go/Rust ✅ в v2.0; UI-гейт — v2.1+)*
+    - *Сделано в v2.0:* добавлены пакеты навыков `packs/go` (`testing-go`) и `packs/rust` (`testing-rust`).
+    - *Дальше (v2.1+):* пакет `packs/java` и опциональный браузерный гейт визуальной приёмки (Playwright / Chrome DevTools MCP) для фронтенд-проектов.
 
 ---
 
-## 3. Рекомендуемая последовательность внедрения
+## 3. Статус фаз развития
 
-| Фаза | Фокус | Ключевые задачи | Критерий готовности |
+| Фаза | Фокус | Ключевые задачи | Статус |
 |---|---|---|---|
+| **v1.0** ✅ | Open-Source база | Очистка хардкода, мульти-трекер (`github`/`linear`/`jira`/`custom`/`none`), `ubuntu-latest`, автодетект Node/Bun/Python/Go/Rust | Реализовано |
 | **v1.1** ✅ | Надёжность и DX | `agentic-sdlc doctor`, пресеты (`lite`/`standard`/`strict`), `.agentic-sdlc.json`, лимиты стоимости (`--max-cost-usd`) и circuit breaker в `review.yml` | Реализовано |
 | **v1.2** ✅ | Безопасность и единый конфиг | `skills.lock.json` с SHA-пиннингом и SHA-256 проверкой, `--frozen-skills`, `skills-upgrade`, расширенная схема `.agentic-sdlc.json` | Реализовано |
-| **v1.3** | Durability и качество проверок | Checkpoint состояния этапов, расширенные мутации + параллельный `mutation-check.mjs`, пакеты `go`/`rust` | Прерванная сессия возобновляется без повтора шагов; мутационный гейт быстрее в 3× |
-| **v2.0** | Мульти-харнесс и наблюдаемость | Генерация агентов под Claude/Codex/Gemini, кросс-модельный `adversarial`, метрики SLO и Git provenance trailers | Конвейер не привязан к одному вендору LLM, качество измеримо на каждом релизе |
+| **v1.3 / v2.0** ✅ | Durability, мульти-харнесс и SLO | `agentic-sdlc state`, параллельный `mutation-check.mjs` + граничные мутации, `packs/go` и `packs/rust`, `export-agents` (Codex/Gemini/Cursor), кросс-модельный `adversarial.yml`, `agentic-sdlc metrics` и Git provenance trailers | Реализовано |
+| **v2.1+** | Следующий горизонт | LSP/AST-карта радиуса поражения для монореп, браузерный Playwright/MCP гейт для UI-сценариев, пакет `packs/java` | В бэклоге |

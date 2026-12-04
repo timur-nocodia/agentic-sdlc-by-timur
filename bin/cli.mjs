@@ -9,11 +9,14 @@ import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { OPENSPEC, REVIEW_VERDICT_STEPS, acceptanceRunner, ciYaml, claudeAuthInput, commandsTable, detectStack, installStepsYaml } from "../lib/detect.mjs";
 import { formatDoctorReport, runDoctor } from "../lib/doctor.mjs";
+import { SUPPORTED_HARNESSES, exportHarnesses } from "../lib/harnesses.mjs";
 import { installHome } from "../lib/home.mjs";
+import { collectMetrics, formatMetricsMarkdown } from "../lib/metrics.mjs";
 import { installPacks, ownPackSkills, stackPacks, stackSkillsSection } from "../lib/packs.mjs";
 import { DEFAULT_PRESET, PRESETS, buildConfig, getPreset, templateSkipList, writeConfig } from "../lib/presets.mjs";
 import { conflicts, render, writeTemplate } from "../lib/render.mjs";
 import { buildLockfile, diffSkillsLock, fetchSkills, loadManifest, manifestSkills, readLockfile, sourcesMd, writeLockfile } from "../lib/skills.mjs";
+import { initState, listStates, readState, recordAudit, resumeHint, setPhase } from "../lib/state.mjs";
 import { applyUpdate } from "../lib/update.mjs";
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -34,6 +37,9 @@ const HELP = `agentic-sdlc ${VERSION}
   init            подготовить текущий репозиторий к агентскому SDLC-конвейеру
   update          обновить пакет исполнителя в уже подключённом репозитории (ветка / PR)
   skills-upgrade  осознанно обновить сторонние навыки и переписать skills.lock.json с отчётом diff
+  export-agents   экспортировать роли (test-author, implementer, test-auditor) под Codex, Gemini, Cursor
+  state           управлять durable-чекпоинтами задач (.agentic-sdlc/state/<id>.json)
+  metrics         посчитать метрики SLO и покрытие AI Provenance trailers по git и чекпоинтам
   doctor          проверить здоровье конвейера, целостность skills.lock.json, хуков, CI и настроек
   home            поставить пакет в домашнюю папку (~/.claude): Claude Code готов в любом проекте
 
@@ -45,6 +51,7 @@ const HELP = `agentic-sdlc ${VERSION}
   --description <текст> что это за проект, одной фразой
   --auth <тип>          авторизация Claude в CI: oauth (CLAUDE_CODE_OAUTH_TOKEN, по умолчанию) или api-key (ANTHROPIC_API_KEY)
   --runner <метка>      раннер GitHub Actions (по умолчанию ubuntu-latest; сохраняется в переменную RUNS_ON)
+  --harnesses <список>  опционально: сразу экспортировать роли под codex,gemini,cursor (или all)
   --bot <username>      опционально: пригласить GitHub-бота коллаборатором с правом push
   --frozen-skills       ставить сторонние навыки строго по существующему skills.lock.json с проверкой SHA-256
   --yes                 не спрашивать подтверждение
@@ -59,17 +66,29 @@ const HELP = `agentic-sdlc ${VERSION}
 Ключи skills-upgrade:
   --dry-run             показать доступные обновления сторонних навыков без изменения файлов
 
+Ключи export-agents:
+  --target <список>     codex, gemini, cursor или all (по умолчанию all)
+
+Ключи state:
+  state init <id> [--kind feature|bug] [--change <имя>] [--force]
+  state show <id> [--json]
+  state set <id> <phase> [--tests-commit <sha>] [--note <текст>]
+  state audit <id> <PASS|RETURN> [--note <текст>]
+  state list [--json]
+
+Ключи metrics:
+  --since <период>      окно git log (по умолчанию "30 days ago", или "all")
+  --json                вывести метрики в формате JSON
+
 Ключи doctor:
   --local               не проверять удалённые настройки GitHub (переменные, секреты, rulesets)
   --json                вывести отчёт в формате JSON
 
 Ключи home:
-  --hook                хук-охранник во всех проектах пользователя (без него — только в подключённых репозиторих)
+  --hook                хук-охранник во всех проектах пользователя
   --models              уровни рассуждений по моделям: Opus 5.5 — medium, Sonnet 5.5 — high
   --pipeline            режим автономного конвейера: ведущий не пишет код сам, команды — в песочнице (для ВМ агентов)
-  --frozen-skills       ставить сторонние навыки строго по ~/.claude/skills/skills.lock.json
-
-Сторонние навыки фиксируются по commit SHA и SHA-256 в .agents/skills/skills.lock.json.`;
+  --frozen-skills       ставить сторонние навыки строго по ~/.claude/skills/skills.lock.json`;
 
 function sh(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], ...opts }).trim();
@@ -98,7 +117,6 @@ async function ask(rl, question, fallback) {
 }
 
 function ensureSkillsSymlink(repoDir) {
-  // Одна папка навыков на оба агента: .claude/skills — ссылка на .agents/skills.
   const claudeSkills = join(repoDir, ".claude", "skills");
   if (existsSync(claudeSkills) && !lstatSync(claudeSkills).isSymbolicLink()) rmSync(claudeSkills, { recursive: true, force: true });
   if (!lstatSync(claudeSkills, { throwIfNoEntry: false })) {
@@ -265,6 +283,11 @@ ${args.local ? "Режим --local: только файлы и коммит." : 
     MUTATION_MIN: String(preset.mutationMin),
   };
   writeTemplate(TEMPLATE, repoDir, vars, { skip });
+  if (args.harnesses) {
+    const targets = String(args.harnesses).split(",").map((s) => s.trim()).filter(Boolean);
+    const exported = exportHarnesses({ agentsDir: join(TEMPLATE, ".claude/agents"), repoDir, targets });
+    console.log(`✓ экспорт ролей (${targets.join(", ")}): ${exported.length} файлов`);
+  }
   const skillsDir = join(repoDir, ".agents", "skills");
   const packs = stackPacks(stack);
   const packSkills = installPacks(KIT, skillsDir, packs);
@@ -427,6 +450,66 @@ function skillsUpgrade(args) {
   }
 }
 
+function exportAgentsCmd(args) {
+  const repoDir = process.cwd();
+  const localAgents = join(repoDir, ".claude/agents");
+  const agentsDir = existsSync(localAgents) ? localAgents : join(TEMPLATE, ".claude/agents");
+  const targets = String(args.target ?? "all").split(",").map((s) => s.trim()).filter(Boolean);
+  try {
+    const files = exportHarnesses({ agentsDir, repoDir, targets });
+    console.log(`✓ Экспортированы роли (${targets.includes("all") ? SUPPORTED_HARNESSES.join(", ") : targets.join(", ")}):\n${files.map((f) => `  ${f}`).join("\n")}`);
+  } catch (err) {
+    die(err.message);
+  }
+}
+
+function stateCmd(args) {
+  const repoDir = process.cwd();
+  const [, sub, id, value] = args._;
+  try {
+    if (sub === "init") {
+      if (!id) die("нужен идентификатор задачи: agentic-sdlc state init <id> [--kind feature|bug] [--change <имя>]");
+      const s = initState(repoDir, { id, kind: args.kind ?? "feature", change: args.change ?? null, force: !!args.force });
+      console.log(args.json ? JSON.stringify(s, null, 2) : resumeHint(s));
+      return;
+    }
+    if (sub === "show") {
+      if (!id) die("нужен идентификатор задачи: agentic-sdlc state show <id>");
+      const s = readState(repoDir, id);
+      if (!s) die(`состояние для «${id}» не найдено.`);
+      console.log(args.json ? JSON.stringify(s, null, 2) : `${resumeHint(s)}\nРаундов приёмки: ${s.auditRounds}/${s.maxAuditRounds}, коммит тестов: ${s.testsCommit ?? "—"}`);
+      return;
+    }
+    if (sub === "set") {
+      if (!id || !value) die("использование: agentic-sdlc state set <id> <phase> [--tests-commit <sha>] [--note <текст>]");
+      const s = setPhase(repoDir, id, value, { testsCommit: args["tests-commit"], note: args.note });
+      console.log(args.json ? JSON.stringify(s, null, 2) : resumeHint(s));
+      return;
+    }
+    if (sub === "audit") {
+      if (!id || !value) die("использование: agentic-sdlc state audit <id> <PASS|RETURN> [--note <текст>]");
+      const s = recordAudit(repoDir, id, value, { note: args.note });
+      console.log(args.json ? JSON.stringify(s, null, 2) : resumeHint(s));
+      return;
+    }
+    if (sub === "list" || !sub) {
+      const states = listStates(repoDir);
+      if (args.json) console.log(JSON.stringify(states, null, 2));
+      else if (states.length === 0) console.log("Сохранённых чекпоинтов задач нет.");
+      else for (const s of states) console.log(resumeHint(s));
+      return;
+    }
+    die(`неизвестная подкоманда state: «${sub}» (доступно: init, show, set, audit, list)`);
+  } catch (err) {
+    die(err.message);
+  }
+}
+
+function metricsCmd(args) {
+  const report = collectMetrics(process.cwd(), { since: args.since ?? "30 days ago" });
+  console.log(args.json ? JSON.stringify(report, null, 2) : formatMetricsMarkdown(report));
+}
+
 function doctor(args) {
   const report = runDoctor({ repoDir: process.cwd(), kitDir: KIT, version: VERSION, checkRemote: !args.local });
   if (args.json) console.log(JSON.stringify(report, null, 2));
@@ -449,13 +532,16 @@ function home(args) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const COMMANDS = ["init", "update", "skills-upgrade", "doctor", "home"];
+const COMMANDS = ["init", "update", "skills-upgrade", "export-agents", "state", "metrics", "doctor", "home"];
 if (args.help || !COMMANDS.includes(args._[0])) {
   console.log(HELP);
   process.exit(args._[0] && !COMMANDS.includes(args._[0]) ? 1 : 0);
 }
 if (args._[0] === "update") await update(args);
 else if (args._[0] === "skills-upgrade") skillsUpgrade(args);
+else if (args._[0] === "export-agents") exportAgentsCmd(args);
+else if (args._[0] === "state") stateCmd(args);
+else if (args._[0] === "metrics") metricsCmd(args);
 else if (args._[0] === "doctor") doctor(args);
 else if (args._[0] === "home") home(args);
 else await init(args);

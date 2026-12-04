@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedLines, maskStrings, mutantsOf, sample } from "../template/.github/scripts/mutation-check.mjs";
+import { changedLines, detectNativeTool, maskStrings, mutantsOf, sample } from "../template/.github/scripts/mutation-check.mjs";
 
 const SCRIPT = new URL("../template/.github/scripts/mutation-check.mjs", import.meta.url).pathname;
 
@@ -81,4 +81,22 @@ test("тест, который не может упасть, — гейт кра
   const r = runGate(dir);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(readFileSync(join(dir, "report.md"), "utf8"), /src\/price\.mjs:3/);
+});
+
+test("граничные мутации (if (!cond), return 0), нативный автодетект и параллельный прогон (MUTATION_WORKERS=2)", () => {
+  assert.deepEqual(mutantsOf("  if (!valid) return 0;").map((m) => `${m.from}→${m.to}`), ["if (!→if (", "return 0→return 1"]);
+
+  const nativeDir = mkdtempSync(join(tmpdir(), "native-"));
+  assert.equal(detectNativeTool(nativeDir), null);
+  writeFileSync(join(nativeDir, "stryker.config.mjs"), "export default {};\n");
+  assert.equal(detectNativeTool(nativeDir)?.name, "Stryker");
+
+  const dir = repo({ honest: true });
+  const r = spawnSync("node", [SCRIPT, "main"], {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...cleanEnv, ACCEPTANCE_CMD: "node --test", MUTATION_WORKERS: "2", MUTATION_REPORT: join(dir, "report.md") },
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /воркеров: 2/);
 });

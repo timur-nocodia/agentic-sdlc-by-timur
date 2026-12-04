@@ -198,7 +198,7 @@ function red({ commits, testFiles }) {
   }
   // Первый коммит тестов, после которого в PR есть код: тесты пишутся до кода. Более поздние коммиты «Тесты: …»
   // (автор тестов поправил тест вместе с acceptance.md) красными уже быть не обязаны.
-  const isCode = (c) => c.files.some((f) => !TEST_FILE.test(f) && !isAcceptance(f) && !f.startsWith("openspec/"));
+  const isCode = (c) => c.files.some((f) => !TEST_FILE.test(f) && !isAcceptance(f) && !f.startsWith("openspec/") && !f.startsWith(".agentic-sdlc/"));
   const testsCommit = commits.find((c) => TESTS_COMMIT.test(c.subject) && c.files.some((f) => f in testFiles));
   const before = testsCommit ? commits.slice(0, commits.indexOf(testsCommit)) : [];
   const codeAfter = testsCommit && commits.slice(commits.indexOf(testsCommit) + 1).some(isCode);

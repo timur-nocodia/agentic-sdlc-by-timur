@@ -33,7 +33,7 @@ function leadForbidden(path, cwd) {
   const root = normalize(cwd);
   if (abs !== root && !abs.startsWith(`${root}/`)) return false; // вне репозитория: /tmp
   const rel = abs.slice(root.length + 1);
-  return !rel.startsWith("openspec/") || isAcceptance(rel); // acceptance.md — тесты, их пишет test-author
+  return (!rel.startsWith("openspec/") && !rel.startsWith(".agentic-sdlc/")) || isAcceptance(rel); // acceptance.md — тесты, их пишет test-author
 }
 
 /**

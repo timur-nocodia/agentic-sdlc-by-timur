@@ -67,8 +67,8 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init --local --preset lite --trac
 | **Bun / TypeScript** | `bun.lock` / `packageManager`, `bun run`, `bun test`, `bunx tsc` | `ts` (`testing-typescript`) |
 | **React / Next.js** | зависимости `react` или `next` | `react` (`vercel-react-best-practices`) |
 | **Python** | `pyproject.toml` / `requirements*.txt`, `ruff`, `mypy`, `pytest` | `python` (`testing-python`) |
-| **Go** | `go.mod`, версия Go, `go vet ./...`, `go test ./...` | базовые правила `CODING_STANDARDS.md` |
-| **Rust** | `Cargo.toml`, `cargo clippy --all-targets`, `cargo test` | базовые правила `CODING_STANDARDS.md` |
+| **Go** | `go.mod`, версия Go, `go vet ./...`, `go test ./...` | `go` (`testing-go`) |
+| **Rust** | `Cargo.toml`, `cargo clippy --all-targets`, `cargo test` | `rust` (`testing-rust`) |
 | **Любой другой стек** | оформление PR, приёмочные гейты и OpenSpec; команды стека дописываются в `AGENTS.md` | базовые правила `CODING_STANDARDS.md` |
 
 ---
@@ -91,8 +91,9 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init --local --preset lite --trac
   - PR спеки обязан содержать `acceptance.md` с тестом на каждый сценарий из `spec.md`.
   - PR с кодом обязан перенести утверждённые тесты 1-в-1 в файлы `*acceptance*` отдельным коммитом `Тесты: …` (и только тесты внутри него).
   - Гейт `--red` проверяет в изолированном `git worktree`, что на первом коммите тестов приёмочные тесты действительно **падали до кода**.
-- **Мутационный гейт (`.github/scripts/mutation-check.mjs`):** вносит одиночные мутации в изменённые строки PR (`===`→`!==`, `<`→`>=`, `&&`→`||`, `true`→`false`, `+`→`-`) и прогоняет тесты PR. Если доля замеченных поломок ниже порога (`MUTATION_MIN`, по умолчанию 60%) — гейт красный.
-- **Состязательный тестировщик (`.github/workflows/adversarial.yml`):** независимый агент без контекста автора читает спеку и пишет 5–15 собственных тестов, проверяя граничные случаи и попытки подгонки.
+- **Мутационный гейт (`.github/scripts/mutation-check.mjs`):** вносит одиночные мутации в изменённые строки PR (сравнения, логика, булевы, арифметика, `if (!cond)` → `if (cond)`, `return 0` → `return 1`) и прогоняет тесты PR параллельно в изолированных worktree (`MUTATION_WORKERS`). Также автоматически определяет наличие Stryker / mutmut / cargo-mutants.
+- **Кросс-модельный состязательный тестировщик (`.github/workflows/adversarial.yml`):** независимый агент без контекста автора читает спеку и пишет 5–15 собственных тестов. Поддерживает выбор провайдера через `ADVERSARIAL_PROVIDER` (`claude` по умолчанию, `codex` с `OPENAI_API_KEY` или `gemini` с `GEMINI_API_KEY`) для снятия коррелированных «слепых зон» одного семейства моделей.
+- **Durable Workflow State & AI Provenance:** прогресс этапов (`spec → tests → code → audit → archive → pr → done`) сохраняется в `.agentic-sdlc/state/<id>.json` с авто-эскалацией после 3 возвратов с приёмки; коммиты поддерживают стандартные Git trailers (`Agent-Role:`, `Spec-Change:`, `Auditor-Verdict:`) для метрик SLO.
 - **Триаж поддержки (`support-triage`):** read-only разбор тикетов поддержки с классификацией (`bug`, `user_case`, `feature`, `billing`, `security`, `data_loss`, `prod_down`, `test_or_spam`), защитой от prompt injection и структурированным JSON-вердиктом.
 
 ---
@@ -116,9 +117,11 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init --local --preset lite --trac
 | `RUNS_ON` | `ubuntu-latest` | Раннер GitHub Actions для `ci`, `review`, `adversarial`, `mutation`, `retro` |
 | `EVALS_RUNS_ON` | `ubuntu-latest` | Раннер с поддержкой `bubblewrap` для `evals.yml` |
 | `MUTATION_MIN` | `60` (`75` в `strict`) | Минимальный процент убитых мутантов (%) для `mutation-gate` |
+| `MUTATION_WORKERS` | `min(4, CPU)` | Число параллельных worktree-воркеров для `mutation-check.mjs` |
 | `REVIEW_MODEL` | `claude-opus-5-5` | Модель AI-ревьюера (`review.yml`) |
 | `REVIEW_MAX_COST_USD` | `5` | Лимит стоимости одного запуска AI-ревьюера ($) |
 | `REVIEW_MAX_ROUNDS` | `5` | Circuit breaker: макс. число авто-раундов ревью на ветку PR до эскалации владельцу |
+| `ADVERSARIAL_PROVIDER` | `claude` | Провайдер состязательного тестировщика: `claude`, `codex` (`OPENAI_API_KEY`) или `gemini` (`GEMINI_API_KEY`) |
 | `ADVERSARIAL_MODEL` | `claude-sonnet-5-5` | Модель состязательного тестировщика (`adversarial.yml`) |
 | `ADVERSARIAL_MAX_COST_USD` | `5` | Лимит стоимости одного запуска `adversarial.yml` ($) |
 | `RETRO_MODEL` | `claude-opus-5-5` | Модель еженедельного ретро (`retro.yml`) |
@@ -144,6 +147,7 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init [ключи]
 | `--description <текст>` | Описание проекта одной фразой |
 | `--auth <тип>` | `oauth` (`CLAUDE_CODE_OAUTH_TOKEN`) или `api-key` (`ANTHROPIC_API_KEY`) |
 | `--runner <метка>` | Кастомный раннер (запишет переменную `RUNS_ON`) |
+| `--harnesses <список>` | Опционально: сразу экспортировать роли под `codex,gemini,cursor` (или `all`) |
 | `--bot <username>` | Опционально: пригласить GitHub-бота коллаборатором с правом `push` |
 | `--frozen-skills` | Ставить сторонние навыки строго по существующему `skills.lock.json` с проверкой SHA-256 |
 | `--local` | Только файлы и локальный коммит (без пуша и настроек GitHub) |
@@ -176,7 +180,35 @@ npx github:timur-nocodia/agentic-sdlc-by-timur doctor [--local] [--json]
 
 Проверяет 13 параметров: состояние git, валидность схемы `.agentic-sdlc.json`, базовые файлы, симлинк `.claude/skills`, базовые/стековые/retired навыки, **целостность `skills.lock.json` по SHA-256**, субагентов, живой smoke-тест хука `guard.mjs`, OpenSpec и CI-workflows по пресету, отсутствие неразрешённых плейсхолдеров `{{…}}`, наличие `--max-cost-usd` и circuit breaker в `review.yml`, а также (без `--local`) переменные, секреты и rulesets в GitHub.
 
-### 5. Установить глобально в `~/.claude` (`home`)
+### 5. Экспорт ролей в другие агентские среды (`export-agents`)
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur export-agents --target all
+# или выборочно: --target codex,gemini,cursor
+```
+
+Из единого источника (`.claude/agents/`) генерирует нативные правила для **OpenAI Codex** (`.codex/agents.md`), **Gemini CLI / Antigravity** (`.gemini/agents/*.md`) и **Cursor** (`.cursor/rules/agentic-sdlc-*.mdc`).
+
+### 6. Durable Workflow State (`state`)
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur state init '#42' --kind feature --change auth
+npx github:timur-nocodia/agentic-sdlc-by-timur state set '#42' code --tests-commit abc1234
+npx github:timur-nocodia/agentic-sdlc-by-timur state audit '#42' PASS
+npx github:timur-nocodia/agentic-sdlc-by-timur state list
+```
+
+Сохраняет чекпоинт этапов задачи в `.agentic-sdlc/state/`, даёт детерминированную подсказку следующего шага после сбоя/компакции контекста и включает эскалацию после 3 возвратов с приёмки.
+
+### 7. Метрики SLO и AI Provenance (`metrics`)
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur metrics --since "30 days ago" [--json]
+```
+
+Считает по git-истории и чекпоинтам First-Pass Acceptance Rate, среднее число кругов `test-auditor`, долю авто-фиксов ревьюера, ретро-обновлений и покрытие коммитов Git Provenance trailers (`Agent-Role:`, `Spec-Change:`, `Auditor-Verdict:`).
+
+### 8. Установить глобально в `~/.claude` (`home`)
 
 Чтобы навыки и субагенты работали в любой папке на ноутбуке или сервере:
 
@@ -197,17 +229,17 @@ git clone https://github.com/timur-nocodia/agentic-sdlc-by-timur ~/.agentic-sdlc
 ~/.agentic-sdlc-kit/runtime/install-agent-home.sh --cyrus --timer
 ```
 
-Аналитика реальных сессий агента (модели, вызовы навыков и субагентов, ходы):
+Аналитика реальных сессий агента (модели, вызовы навыков и субагентов, ходы, стоимость; поддерживается `--json`):
 
 ```bash
-python3 runtime/session-stats.py /путь/к/логам
+python3 runtime/session-stats.py [--json] /путь/к/логам
 ```
 
 ---
 
 ## Навыки и сторонние источники
 
-В пакете лежат собственные навыки (`sdlc-flow`, `support-triage`, `anti-slop`, `card`, `testing-typescript`, `testing-python`) и манифест сторонних источников `skills.json` (`karpathy-guidelines`, `mattpocock/skills`, `openspec-schemas`, `vercel-labs/agent-skills`).
+В пакете лежат собственные навыки (`sdlc-flow`, `support-triage`, `anti-slop`, `card`, `testing-typescript`, `testing-python`, `testing-go`, `testing-rust`) и манифест сторонних источников `skills.json` (`karpathy-guidelines`, `mattpocock/skills`, `openspec-schemas`, `vercel-labs/agent-skills`).
 
 При `init`, `update`, `skills-upgrade` и `home` сторонние навыки фиксируются в `.agents/skills/skills.lock.json` (точный commit SHA + SHA-256 хеш всех файлов навыка) и в `.agents/skills/SOURCES.md`. В режиме `--frozen-skills` (по умолчанию в пресете `strict`) скачивание идёт строго на зафиксированный коммит с проверкой SHA-256 — это защищает от неожиданных upstream-правок и prompt injection. Для офлайн-режима и тестов используется `AGENTIC_SDLC_SKILLS_OFFLINE=1`.
 
