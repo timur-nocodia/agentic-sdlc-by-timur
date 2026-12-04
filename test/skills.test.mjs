@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installHome } from "../lib/home.mjs";
-import { fetchSkills, loadManifest, manifestSkills, sourcesMd } from "../lib/skills.mjs";
+import { buildLockfile, diffSkillsLock, fetchSkills, hashSkillDir, loadManifest, manifestSkills, readLockfile, sourcesMd, verifyLockfile, writeLockfile } from "../lib/skills.mjs";
 
 const KIT = new URL("..", import.meta.url).pathname;
 
@@ -106,4 +106,66 @@ test("home: навыки и субагенты в домашней папке; �
   assert.ok(!settings.sandbox.network.allowedDomains.includes("169.254.169.254"));
   assert.equal(settings.permissions.deny[0], "Read(./secret)");
   assert.equal(settings.permissions.deny.filter((r) => r === "Read(~/.ssh/**)").length, 1);
+});
+
+test("skills.lock.json: пиннинг на точный commit SHA при --frozen-skills игнорирует новый коммит upstream", () => {
+  const url = upstream();
+  const manifest = { sources: { up: { url } } };
+  const skills = [{ name: "tdd", source: "up", path: "skills/tdd" }];
+  const dest = mkdtempSync(join(tmpdir(), "pinned-"));
+
+  // Первичная установка и фиксация lockfile
+  const first = fetchSkills(manifest, skills, dest);
+  assert.deepEqual(first.failed, []);
+  const lock = buildLockfile({ installed: first.installed, version: "1.2.0" });
+  writeLockfile(dest, lock);
+  assert.match(lock.skills.tdd.integrity, /^sha256-[0-9a-f]{64}$/);
+  assert.equal(verifyLockfile(dest).ok, true);
+
+  // В upstream появляется новый коммит (имитация неожиданной подмены/инъекции)
+  writeFileSync(join(url, "skills/tdd/SKILL.md"), "---\nname: tdd\n---\nPROMPT INJECTION\n");
+  execFileSync("git", ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qam", "upstream change"], { cwd: url });
+
+  // Установка в режиме frozen ставит строго старый зафиксированный коммит с проверкой SHA-256
+  const destFrozen = mkdtempSync(join(tmpdir(), "frozen-"));
+  const second = fetchSkills(manifest, skills, destFrozen, { lock, frozen: true });
+  assert.deepEqual(second.failed, []);
+  assert.equal(second.installed[0].commit, first.installed[0].commit);
+  assert.match(readFileSync(join(destFrozen, "tdd/SKILL.md"), "utf8"), /свежий tdd/);
+  assert.doesNotMatch(readFileSync(join(destFrozen, "tdd/SKILL.md"), "utf8"), /INJECTION/);
+
+  // Несовпадение integrity блокирует установку и сохраняет прежнюю копию
+  const badLock = { ...lock, skills: { tdd: { ...lock.skills.tdd, integrity: "sha256-" + "0".repeat(64) } } };
+  const tampered = fetchSkills(manifest, skills, destFrozen, { lock: badLock, frozen: true });
+  assert.equal(tampered.installed.length, 0);
+  assert.match(tampered.failed[0].reason, /нарушена целостность/);
+  assert.match(readFileSync(join(destFrozen, "tdd/SKILL.md"), "utf8"), /свежий tdd/);
+
+  // Навык, отсутствующий в lockfile, при frozen: true не скачивается
+  const missingLock = fetchSkills(manifest, [{ name: "code-review", source: "up", path: "skills/review" }], destFrozen, { lock, frozen: true });
+  assert.equal(missingLock.installed.length, 0);
+  assert.match(missingLock.failed[0].reason, /нет записи в skills\.lock\.json/);
+
+  // diffSkillsLock видит обновление после нового fetch без frozen
+  const upgraded = fetchSkills(manifest, skills, dest);
+  const diff = diffSkillsLock(lock, upgraded.installed);
+  assert.equal(diff[0].status, "updated");
+  assert.notEqual(diff[0].fromCommit, diff[0].toCommit);
+});
+
+test("verifyLockfile и hashSkillDir ловят локальную модификацию установленного навыка", () => {
+  const dir = mkdtempSync(join(tmpdir(), "verify-"));
+  mkdirSync(join(dir, "tdd"), { recursive: true });
+  writeFileSync(join(dir, "tdd/SKILL.md"), "original\n");
+  const hash = hashSkillDir(join(dir, "tdd"));
+  writeLockfile(dir, { schemaVersion: 1, generatedBy: "agentic-sdlc@1.2.0", skills: { tdd: { integrity: hash } } });
+  assert.equal(verifyLockfile(dir).ok, true);
+  assert.equal(verifyLockfile(dir).verified, 1);
+  assert.deepEqual(readLockfile(dir).skills.tdd.integrity, hash);
+
+  writeFileSync(join(dir, "tdd/SKILL.md"), "tampered!\n");
+  const res = verifyLockfile(dir);
+  assert.equal(res.ok, false);
+  assert.equal(res.mismatches.length, 1);
+  assert.equal(res.mismatches[0].name, "tdd");
 });

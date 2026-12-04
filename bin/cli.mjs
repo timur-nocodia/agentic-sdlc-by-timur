@@ -10,10 +10,10 @@ import { fileURLToPath } from "node:url";
 import { OPENSPEC, REVIEW_VERDICT_STEPS, acceptanceRunner, ciYaml, claudeAuthInput, commandsTable, detectStack, installStepsYaml } from "../lib/detect.mjs";
 import { formatDoctorReport, runDoctor } from "../lib/doctor.mjs";
 import { installHome } from "../lib/home.mjs";
-import { installPacks, stackPacks, stackSkillsSection } from "../lib/packs.mjs";
-import { DEFAULT_PRESET, PRESETS, getPreset, templateSkipList, writeConfig } from "../lib/presets.mjs";
+import { installPacks, ownPackSkills, stackPacks, stackSkillsSection } from "../lib/packs.mjs";
+import { DEFAULT_PRESET, PRESETS, buildConfig, getPreset, templateSkipList, writeConfig } from "../lib/presets.mjs";
 import { conflicts, render, writeTemplate } from "../lib/render.mjs";
-import { fetchSkills, loadManifest, manifestSkills, sourcesMd } from "../lib/skills.mjs";
+import { buildLockfile, diffSkillsLock, fetchSkills, loadManifest, manifestSkills, readLockfile, sourcesMd, writeLockfile } from "../lib/skills.mjs";
 import { applyUpdate } from "../lib/update.mjs";
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -31,10 +31,11 @@ const TRACKERS = {
 
 const HELP = `agentic-sdlc ${VERSION}
 
-  init     подготовить текущий репозиторий к агентскому SDLC-конвейеру
-  update   обновить пакет исполнителя в уже подключённом репозитории (ветка / PR)
-  doctor   проверить здоровье конвейера, хуков, навыков, CI и настроек репозитория
-  home     поставить пакет в домашнюю папку (~/.claude): Claude Code готов в любом проекте
+  init            подготовить текущий репозиторий к агентскому SDLC-конвейеру
+  update          обновить пакет исполнителя в уже подключённом репозитории (ветка / PR)
+  skills-upgrade  осознанно обновить сторонние навыки и переписать skills.lock.json с отчётом diff
+  doctor          проверить здоровье конвейера, целостность skills.lock.json, хуков, CI и настроек
+  home            поставить пакет в домашнюю папку (~/.claude): Claude Code готов в любом проекте
 
 Ключи init:
   --preset <уровень>    сложность конвейера: lite, standard (по умолчанию), strict
@@ -45,6 +46,7 @@ const HELP = `agentic-sdlc ${VERSION}
   --auth <тип>          авторизация Claude в CI: oauth (CLAUDE_CODE_OAUTH_TOKEN, по умолчанию) или api-key (ANTHROPIC_API_KEY)
   --runner <метка>      раннер GitHub Actions (по умолчанию ubuntu-latest; сохраняется в переменную RUNS_ON)
   --bot <username>      опционально: пригласить GitHub-бота коллаборатором с правом push
+  --frozen-skills       ставить сторонние навыки строго по существующему skills.lock.json с проверкой SHA-256
   --yes                 не спрашивать подтверждение
   --local               только файлы и коммит: без пуша и настроек GitHub (работает даже без gh)
   --force               перезаписать AGENTS.md, CLAUDE.md и прочие файлы конвейера, если они уже есть
@@ -52,17 +54,22 @@ const HELP = `agentic-sdlc ${VERSION}
 Ключи update:
   --task <ID>           номер задачи для названия PR (например, PROJ-123 или #42; без него — только коммит в ветке)
   --preset <уровень>    переключить пресет репозитория (lite / standard / strict)
+  --frozen-skills       не обновлять сторонние навыки до HEAD — сверять строго по skills.lock.json
+
+Ключи skills-upgrade:
+  --dry-run             показать доступные обновления сторонних навыков без изменения файлов
 
 Ключи doctor:
   --local               не проверять удалённые настройки GitHub (переменные, секреты, rulesets)
   --json                вывести отчёт в формате JSON
 
 Ключи home:
-  --hook                хук-охранник во всех проектах пользователя (без него — только в подключённых репозиториях)
+  --hook                хук-охранник во всех проектах пользователя (без него — только в подключённых репозиторих)
   --models              уровни рассуждений по моделям: Opus 5.5 — medium, Sonnet 5.5 — high
   --pipeline            режим автономного конвейера: ведущий не пишет код сам, команды — в песочнице (для ВМ агентов)
+  --frozen-skills       ставить сторонние навыки строго по ~/.claude/skills/skills.lock.json
 
-Сторонние навыки берутся свежими из их репозиториев (skills.json) при каждом init, update и home.`;
+Сторонние навыки фиксируются по commit SHA и SHA-256 в .agents/skills/skills.lock.json.`;
 
 function sh(cmd, args, opts = {}) {
   return execFileSync(cmd, args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], ...opts }).trim();
@@ -78,7 +85,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) out._.push(a);
-    else if (["yes", "local", "force", "help", "dry-run", "hook", "models", "pipeline", "json"].includes(a.slice(2))) out[a.slice(2)] = true;
+    else if (["yes", "local", "force", "help", "dry-run", "hook", "models", "pipeline", "json", "frozen-skills"].includes(a.slice(2))) out[a.slice(2)] = true;
     else out[a.slice(2)] = argv[++i];
   }
   return out;
@@ -264,19 +271,29 @@ ${args.local ? "Режим --local: только файлы и коммит." : 
   if (packSkills.length > 0) console.log(`✓ навыки стека: ${packSkills.map((s) => s.name).join(", ")}`);
   console.log("→ сторонние навыки из их репозиториев");
   const manifest = loadManifest(KIT);
-  const fetched = fetchSkills(manifest, manifestSkills(manifest, packs.map((p) => p.name)), skillsDir);
-  writeFileSync(join(skillsDir, "SOURCES.md"), sourcesMd({ own: ["anti-slop", "card", "sdlc-flow", "support-triage", ...packSkills.map((s) => s.skill)], ...fetched, version: VERSION }));
+  const frozen = !!args["frozen-skills"];
+  const existingLock = readLockfile(skillsDir);
+  const fetched = fetchSkills(manifest, manifestSkills(manifest, packs.map((p) => p.name)), skillsDir, { lock: existingLock, frozen });
+  if (!frozen) {
+    writeLockfile(skillsDir, buildLockfile({ installed: fetched.installed, version: VERSION, previous: existingLock }));
+  }
+  writeFileSync(join(skillsDir, "SOURCES.md"), sourcesMd({ own: ["anti-slop", "card", "sdlc-flow", "support-triage", ...packSkills.map((s) => s.skill)], ...fetched, version: VERSION, frozen }));
   reportSkills(fetched);
   writeFileSync(join(repoDir, ".github", "workflows", "ci.yml"), ciYaml(stack, { preset }));
   writeFileSync(join(repoDir, ".github", "CODEOWNERS"), `* @${login}\n`);
-  writeConfig(repoDir, {
-    version: VERSION,
-    preset: preset.name,
-    tracker: trackerKey,
-    prefix,
-    auth,
-    stack: stack.kind ?? "unknown",
-  });
+  writeConfig(
+    repoDir,
+    buildConfig({
+      version: VERSION,
+      preset,
+      tracker: trackerKey,
+      prefix,
+      auth,
+      stack: stack.kind ?? "unknown",
+      runner: args.runner ?? "ubuntu-latest",
+      frozen: frozen || preset.frozenSkills,
+    }),
+  );
 
   sh("git", ["add", "-A"]);
   sh("git", ["commit", "-q", "-m", `Подключение к конвейеру Agentic SDLC (agentic-sdlc ${VERSION}, пресет ${preset.name})`]);
@@ -353,7 +370,8 @@ async function update(args) {
   const branch = `agentic-sdlc/${VERSION}`;
   const base = sh("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
   sh("git", ["checkout", "-q", "-b", branch]);
-  reportSkills({ installed: [], failed: applyUpdate(TEMPLATE, repoDir, VERSION, KIT, { preset: args.preset }).failed });
+  const res = applyUpdate(TEMPLATE, repoDir, VERSION, KIT, { preset: args.preset, frozen: args["frozen-skills"] ? true : undefined });
+  reportSkills({ installed: [], failed: res.failed });
   sh("git", ["add", "-A"]);
   const changed = sh("git", ["diff", "--cached", "--name-only"]);
   if (!changed) {
@@ -376,6 +394,39 @@ async function update(args) {
   console.log(`✓ PR: ${url}`);
 }
 
+function skillsUpgrade(args) {
+  const repoDir = process.cwd();
+  const skillsDir = join(repoDir, ".agents", "skills");
+  if (!existsSync(skillsDir)) die("нет папки .agents/skills — сначала подключи репозиторий командой init.");
+  const stack = detectStack(repoDir);
+  const packs = stackPacks(stack);
+  const manifest = loadManifest(KIT);
+  const skills = manifestSkills(manifest, packs.map((p) => p.name));
+  const previous = readLockfile(skillsDir);
+  const dryRun = !!args["dry-run"];
+  const targetDir = dryRun ? mkdtempSync(join(tmpdir(), "agentic-sdlc-upgrade-")) : skillsDir;
+  try {
+    const { installed, failed } = fetchSkills(manifest, skills, targetDir, { frozen: false });
+    const changes = diffSkillsLock(previous, installed);
+    for (const c of changes) {
+      if (c.status === "added") console.log(`+ ${c.name}: новый (${c.toCommit.slice(0, 12)} от ${c.toDate})`);
+      else if (c.status === "updated") console.log(`↑ ${c.name}: ${c.fromCommit.slice(0, 12)} → ${c.toCommit.slice(0, 12)} (${c.toDate})`);
+      else console.log(`= ${c.name}: без изменений (${c.toCommit.slice(0, 12)})`);
+    }
+    for (const f of failed) console.log(`✗ ${f.name}: ${f.reason}`);
+    if (!dryRun && installed.length > 0) {
+      writeLockfile(skillsDir, buildLockfile({ installed, version: VERSION, previous }));
+      const own = ["anti-slop", "card", "sdlc-flow", "support-triage", ...ownPackSkills(KIT, packs).map((s) => s.skill)];
+      writeFileSync(join(skillsDir, "SOURCES.md"), sourcesMd({ own, installed, failed, version: VERSION }));
+      console.log(`✓ Обновлён .agents/skills/skills.lock.json (${installed.length} навыков). Проверь \`git diff .agents/skills/\` перед коммитом.`);
+    } else if (dryRun) {
+      console.log("Режим --dry-run: файлы не изменены.");
+    }
+  } finally {
+    if (dryRun) rmSync(targetDir, { recursive: true, force: true });
+  }
+}
+
 function doctor(args) {
   const report = runDoctor({ repoDir: process.cwd(), kitDir: KIT, version: VERSION, checkRemote: !args.local });
   if (args.json) console.log(JSON.stringify(report, null, 2));
@@ -384,18 +435,27 @@ function doctor(args) {
 }
 
 function home(args) {
-  const result = installHome({ kitDir: KIT, home: homedir(), version: VERSION, hook: !!args.hook, models: !!args.models, pipeline: !!args.pipeline });
-  console.log(`✓ ~/.claude: свои навыки (${result.own.length}), субагенты test-author, implementer, test-auditor${args.hook ? ", хук" : ""}${args.models ? ", уровни рассуждений" : ""}${args.pipeline ? ", режим конвейера" : ""} — пакет ${VERSION}`);
+  const result = installHome({
+    kitDir: KIT,
+    home: homedir(),
+    version: VERSION,
+    hook: !!args.hook,
+    models: !!args.models,
+    pipeline: !!args.pipeline,
+    frozen: !!args["frozen-skills"],
+  });
+  console.log(`✓ ~/.claude: свои навыки (${result.own.length}), субагенты test-author, implementer, test-auditor${args.hook ? ", хук" : ""}${args.models ? ", уровни рассуждений" : ""}${args.pipeline ? ", режим конвейера" : ""}${args["frozen-skills"] ? ", frozen-skills" : ""} — пакет ${VERSION}`);
   reportSkills(result);
 }
 
 const args = parseArgs(process.argv.slice(2));
-const COMMANDS = ["init", "update", "doctor", "home"];
+const COMMANDS = ["init", "update", "skills-upgrade", "doctor", "home"];
 if (args.help || !COMMANDS.includes(args._[0])) {
   console.log(HELP);
   process.exit(args._[0] && !COMMANDS.includes(args._[0]) ? 1 : 0);
 }
 if (args._[0] === "update") await update(args);
+else if (args._[0] === "skills-upgrade") skillsUpgrade(args);
 else if (args._[0] === "doctor") doctor(args);
 else if (args._[0] === "home") home(args);
 else await init(args);

@@ -38,9 +38,9 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init --local --preset lite --trac
 |---|---|---|
 | **`lite`** | `AGENTS.md`, `CODING_STANDARDS.md`, `REVIEW.md`, навыки, субагенты, `guard.mjs`, `ci.yml`, `review.yml`, `check-pr.mjs` | Пет-проекты, быстрый старт без OpenSpec и мутационного гейта |
 | **`standard`** *(по умолчанию)* | Всё из `lite` + **OpenSpec**, приёмочные гейты (`check-acceptance.mjs`, Red→Green), `mutation.yml` (порог 60%), `retro.yml` | Основной режим для продуктовых команд и репозиториев |
-| **`strict`** | Всё из `standard` + состязательный тестировщик (`adversarial.yml`) и строгий `MUTATION_MIN=75%` | Критичные сервисы, высокая степень автономии агентов |
+| **`strict`** | Всё из `standard` + состязательный тестировщик (`adversarial.yml`), строгий `MUTATION_MIN=75%` и обязательный `skills.lock.json` (`--frozen-skills`) | Критичные сервисы, высокая степень автономии агентов |
 
-Выбранный пресет, версия пакета и параметры трекера сохраняются в `.agentic-sdlc.json` в корне проекта — их используют `update` и `doctor`.
+Выбранный пресет, версия пакета, параметры трекера, CI-лимиты, модели и дополнительные домены песочницы (`sandbox.extraAllowedDomains`) сохраняются в едином конфиге `.agentic-sdlc.json` — его валидирует `doctor` и учитывает `update`.
 
 Мастер спросит пресет (`lite`, `standard`, `strict`), трекер задач (`github`, `linear`, `jira`, `custom`, `none`), префикс задач и описание проекта одной фразой, покажет план и после подтверждения настроит:
 
@@ -145,6 +145,7 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init [ключи]
 | `--auth <тип>` | `oauth` (`CLAUDE_CODE_OAUTH_TOKEN`) или `api-key` (`ANTHROPIC_API_KEY`) |
 | `--runner <метка>` | Кастомный раннер (запишет переменную `RUNS_ON`) |
 | `--bot <username>` | Опционально: пригласить GitHub-бота коллаборатором с правом `push` |
+| `--frozen-skills` | Ставить сторонние навыки строго по существующему `skills.lock.json` с проверкой SHA-256 |
 | `--local` | Только файлы и локальный коммит (без пуша и настроек GitHub) |
 | `--force` | Перезаписать уже существующие файлы конвейера |
 | `--yes` | Без интерактивных вопросов |
@@ -159,20 +160,28 @@ npx github:timur-nocodia/agentic-sdlc-by-timur update --task PROJ-123
 
 Создаёт ветку `agentic-sdlc/<версия>`, обновляет навыки, субагентов, хук и скрипты проверок с учётом пресета из `.agentic-sdlc.json` (можно переключить через `--preset lite|standard|strict`, не трогая ваши `ci.yml`, `CODING_STANDARDS.md`, `REVIEW.md`, `openspec/config.yaml` и `CODEOWNERS`) и открывает PR. Без `--task` делает только локальный коммит в ветке.
 
-### 3. Проверить здоровье конвейера (`doctor`)
+### 3. Обновить сторонние навыки с аудитом (`skills-upgrade`)
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur skills-upgrade [--dry-run]
+```
+
+Показывает diff по коммитам (`старый SHA → новый SHA`), обновляет сторонние навыки и пересчитывает SHA-256 хеши в `.agents/skills/skills.lock.json` и `SOURCES.md`. С `--dry-run` только проверяет доступные обновления без изменения файлов.
+
+### 4. Проверить здоровье конвейера (`doctor`)
 
 ```bash
 npx github:timur-nocodia/agentic-sdlc-by-timur doctor [--local] [--json]
 ```
 
-Проверяет 12 параметров: состояние git, `.agentic-sdlc.json`, базовые файлы, симлинк `.claude/skills`, наличие базовых и стековых навыков (и отсутствие retired), субагентов, живой smoke-тест хука `guard.mjs`, OpenSpec и CI-workflows по пресету, отсутствие неразрешённых плейсхолдеров `{{…}}`, наличие `--max-cost-usd` и circuit breaker в `review.yml`, а также (без `--local`) переменные, секреты и rulesets в GitHub.
+Проверяет 13 параметров: состояние git, валидность схемы `.agentic-sdlc.json`, базовые файлы, симлинк `.claude/skills`, базовые/стековые/retired навыки, **целостность `skills.lock.json` по SHA-256**, субагентов, живой smoke-тест хука `guard.mjs`, OpenSpec и CI-workflows по пресету, отсутствие неразрешённых плейсхолдеров `{{…}}`, наличие `--max-cost-usd` и circuit breaker в `review.yml`, а также (без `--local`) переменные, секреты и rulesets в GitHub.
 
-### 4. Установить глобально в `~/.claude` (`home`)
+### 5. Установить глобально в `~/.claude` (`home`)
 
 Чтобы навыки и субагенты работали в любой папке на ноутбуке или сервере:
 
 ```bash
-npx -y github:timur-nocodia/agentic-sdlc-by-timur home [--hook] [--models] [--pipeline]
+npx -y github:timur-nocodia/agentic-sdlc-by-timur home [--hook] [--models] [--pipeline] [--frozen-skills]
 ```
 
 - `--hook` — включить хук-охранник во всех проектах.
@@ -200,7 +209,7 @@ python3 runtime/session-stats.py /путь/к/логам
 
 В пакете лежат собственные навыки (`sdlc-flow`, `support-triage`, `anti-slop`, `card`, `testing-typescript`, `testing-python`) и манифест сторонних источников `skills.json` (`karpathy-guidelines`, `mattpocock/skills`, `openspec-schemas`, `vercel-labs/agent-skills`).
 
-При `init`, `update` и `home` сторонние навыки подтягиваются из их репозиториев с фиксацией коммита и даты в `.agents/skills/SOURCES.md`. Для офлайн-режима и тестов используется `AGENTIC_SDLC_SKILLS_OFFLINE=1`.
+При `init`, `update`, `skills-upgrade` и `home` сторонние навыки фиксируются в `.agents/skills/skills.lock.json` (точный commit SHA + SHA-256 хеш всех файлов навыка) и в `.agents/skills/SOURCES.md`. В режиме `--frozen-skills` (по умолчанию в пресете `strict`) скачивание идёт строго на зафиксированный коммит с проверкой SHA-256 — это защищает от неожиданных upstream-правок и prompt injection. Для офлайн-режима и тестов используется `AGENTIC_SDLC_SKILLS_OFFLINE=1`.
 
 ---
 

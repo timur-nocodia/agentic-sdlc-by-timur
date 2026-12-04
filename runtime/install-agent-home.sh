@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ставит и обновляет пакет исполнителя Agentic SDLC в домашней папке: ВМ агентов, личный сервер, ноутбук (Linux, macOS).
 #
-#   runtime/install-agent-home.sh [--hook] [--models] [--pipeline] [--cyrus] [--timer]
+#   runtime/install-agent-home.sh [--hook] [--models] [--pipeline] [--frozen-skills] [--cyrus] [--timer]
 #
 # Всегда свежее: пакет берётся из репозитория (git pull копии в ~/.agentic-sdlc-kit; копии нет — пробуем
 # склонировать; не вышло — работаем из папки, откуда запущен скрипт), сторонние навыки — из их репозиториев
@@ -22,7 +22,7 @@ for a in "$@"; do
   case "$a" in
     --cyrus) cyrus=1; flags+=(--hook --models --pipeline) ;;
     --timer) timer=1 ;;
-    --hook|--models|--pipeline) flags+=("$a") ;;
+    --hook|--models|--pipeline|--frozen-skills) flags+=("$a") ;;
     *) echo "неизвестный ключ: $a" >&2; exit 2 ;;
   esac
 done

@@ -15,6 +15,7 @@
    - `runtime/pipeline-settings.json` включает строгую песочницу (`sandbox.enabled`, `failIfUnavailable: true`, `allowUnsandboxedCommands: false`), запрещает чтение `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.claude/.credentials.json` и ключевых переменных окружения, а сетевой доступ ограничивает allowlist-доменами (GitHub и реестры пакетов; метаданные облаков `169.254.169.254` и `metadata.google.internal` заблокированы).
    - PR из форков не получают секреты CI (`head.repo.full_name == github.repository`).
    - Сторонние навыки из `skills.json` копируются как текстовые файлы — никакой код из них не исполняется при установке.
+   - Целостность сторонних навыков защищена файлом `.agents/skills/skills.lock.json` (точный commit SHA + SHA-256 хеш содержимого). Режим `--frozen-skills` и команда `agentic-sdlc doctor` блокируют и выявляют подмену файлов навыков и неавторизованные upstream-изменения.
 
 ## Как сообщить об уязвимости
 

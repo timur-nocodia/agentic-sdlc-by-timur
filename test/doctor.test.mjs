@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { OPENSPEC, REVIEW_VERDICT_STEPS, acceptanceRunner, ciYaml, claudeAuthInput, commandsTable, detectStack, installStepsYaml } from "../lib/detect.mjs";
 import { formatDoctorReport, runDoctor } from "../lib/doctor.mjs";
 import { installPacks, stackPacks, stackSkillsSection } from "../lib/packs.mjs";
-import { getPreset, templateSkipList, writeConfig } from "../lib/presets.mjs";
+import { buildConfig, getPreset, templateSkipList, writeConfig } from "../lib/presets.mjs";
 import { writeTemplate } from "../lib/render.mjs";
-import { loadManifest, sourcesMd } from "../lib/skills.mjs";
+import { hashSkillDir, loadManifest, sourcesMd, writeLockfile } from "../lib/skills.mjs";
 
 const KIT = new URL("..", import.meta.url).pathname;
 const TEMPLATE = join(KIT, "template");
@@ -38,7 +38,7 @@ function scaffoldRepo(presetName = "standard") {
     COMMANDS_TABLE: commandsTable(stack),
     REVIEW_CHECKS: stack.reviewChecks,
     INSTALL_STEPS: installStepsYaml(stack),
-    KIT_VERSION: "1.1.0",
+    KIT_VERSION: "1.2.0",
     STACK_SKILLS: stackSkillsSection(KIT, stackPacks(stack), loadManifest(KIT)),
     ACCEPTANCE_CMD: stack.acceptanceCmd ?? "",
     ACCEPTANCE_RUNNER: acceptanceRunner(stack),
@@ -51,10 +51,19 @@ function scaffoldRepo(presetName = "standard") {
   symlinkSync("../.agents/skills", join(dir, ".claude/skills"));
   const skillsDir = join(dir, ".agents/skills");
   const packSkills = installPacks(KIT, skillsDir, stackPacks(stack));
-  writeFileSync(join(skillsDir, "SOURCES.md"), sourcesMd({ own: ["anti-slop", "card", "sdlc-flow", "support-triage", ...packSkills.map((s) => s.skill)], installed: [], failed: [], version: "1.1.0" }));
+  // Имитируем один установленный сторонний навык с валидным SHA-256 в skills.lock.json
+  mkdirSync(join(skillsDir, "tdd"), { recursive: true });
+  writeFileSync(join(skillsDir, "tdd/SKILL.md"), "---\nname: tdd\n---\nTDD skill\n");
+  const integrity = hashSkillDir(join(skillsDir, "tdd"));
+  writeLockfile(skillsDir, {
+    schemaVersion: 1,
+    generatedBy: "agentic-sdlc@1.2.0",
+    skills: { tdd: { source: "mattpocock", url: "https://github.com/mattpocock/skills", path: "skills/engineering/tdd", commit: "a".repeat(40), date: "2026-10-07", integrity } },
+  });
+  writeFileSync(join(skillsDir, "SOURCES.md"), sourcesMd({ own: ["anti-slop", "card", "sdlc-flow", "support-triage", ...packSkills.map((s) => s.skill)], installed: [], failed: [], version: "1.2.0" }));
   writeFileSync(join(dir, ".github/workflows/ci.yml"), ciYaml(stack, { preset }));
   writeFileSync(join(dir, ".github/CODEOWNERS"), "* @user\n");
-  writeConfig(dir, { version: "1.1.0", preset: preset.name, tracker: "github", prefix: "#", auth: "oauth", stack: stack.kind });
+  writeConfig(dir, buildConfig({ version: "1.2.0", preset, tracker: "github", prefix: "#", auth: "oauth", stack: stack.kind }));
   g("add", "-A");
   g("commit", "-qm", "init");
   return dir;
@@ -63,12 +72,31 @@ function scaffoldRepo(presetName = "standard") {
 test("doctor: здоровый репозиторий на пресетах lite, standard и strict проходит все локальные проверки", () => {
   for (const name of ["lite", "standard", "strict"]) {
     const dir = scaffoldRepo(name);
-    const report = runDoctor({ repoDir: dir, kitDir: KIT, version: "1.1.0", checkRemote: false });
+    const report = runDoctor({ repoDir: dir, kitDir: KIT, version: "1.2.0", checkRemote: false });
     assert.equal(report.ok, true, `${name}: ${formatDoctorReport(report)}`);
     assert.equal(report.summary.fail, 0, name);
     assert.equal(report.summary.warn, 0, name);
     assert.equal(report.preset, name);
   }
+});
+
+test("doctor ловит подмену файла навыка (SHA-256 mismatch), отсутствие lockfile в strict и невалидный .agentic-sdlc.json", () => {
+  const dir = scaffoldRepo("strict");
+  // Подменяем сторонний навык на диске
+  writeFileSync(join(dir, ".agents/skills/tdd/SKILL.md"), "---\nname: tdd\n---\nEVIL\n");
+  let report = runDoctor({ repoDir: dir, kitDir: KIT, version: "1.2.0", checkRemote: false });
+  assert.equal(report.ok, false);
+  let byId = Object.fromEntries(report.checks.map((c) => [c.id, c]));
+  assert.equal(byId["skills-lock"].status, "fail");
+  assert.match(byId["skills-lock"].detail, /SHA-256 mismatch/);
+
+  // Удаляем lockfile в strict — тоже fail
+  rmSync(join(dir, ".agents/skills/skills.lock.json"));
+  writeConfig(dir, { version: "1.2.0", preset: "strict", ci: { mutationMin: 999 }, sandbox: { extraAllowedDomains: ["http://bad"] } });
+  report = runDoctor({ repoDir: dir, kitDir: KIT, version: "1.2.0", checkRemote: false });
+  byId = Object.fromEntries(report.checks.map((c) => [c.id, c]));
+  assert.equal(byId["skills-lock"].status, "fail");
+  assert.equal(byId.config.status, "fail");
 });
 
 test("doctor ловит сломанный guard.mjs, неразрешённый плейсхолдер и устаревший навык", () => {

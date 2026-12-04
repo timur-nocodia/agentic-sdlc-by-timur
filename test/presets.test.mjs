@@ -5,8 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ciYaml, detectStack } from "../lib/detect.mjs";
-import { PRESETS, getPreset, readConfig, resolveRepoPreset, templateSkipList, writeConfig } from "../lib/presets.mjs";
-import { applyUpdate } from "../lib/update.mjs";
+import { PRESETS, buildConfig, getPreset, readConfig, resolveRepoPreset, templateSkipList, validateConfig, writeConfig } from "../lib/presets.mjs";
+import { applyUpdate, mergeSettings } from "../lib/update.mjs";
 
 process.env.AGENTIC_SDLC_SKILLS_OFFLINE = "1";
 
@@ -92,4 +92,30 @@ test("applyUpdate уважает пресет: в lite не добавляет m
   assert.match(readFileSync(join(repo, ".github/workflows/mutation.yml"), "utf8"), /vars\.MUTATION_MIN \|\| '75'/);
   assert.match(readFileSync(join(repo, ".github/workflows/adversarial.yml"), "utf8"), /--max-cost-usd/);
   assert.equal(readConfig(repo).preset, "strict");
+});
+
+test("buildConfig и validateConfig проверяют схему .agentic-sdlc.json и отлавливают ошибки", () => {
+  const cfg = buildConfig({ version: "1.2.0", preset: "strict", tracker: "github", prefix: "#", auth: "oauth", stack: "node" });
+  assert.equal(cfg.skills.frozen, true);
+  assert.equal(cfg.ci.mutationMin, 75);
+  assert.deepEqual(validateConfig(cfg), { ok: true, errors: [] });
+
+  const bad = {
+    preset: "ultra",
+    tracker: "trello",
+    auth: "magic",
+    skills: { frozen: "yes" },
+    ci: { mutationMin: 150, reviewMaxRounds: 0, maxCostUsd: { review: -1 } },
+    sandbox: { extraAllowedDomains: ["https://bad-url.com/path"] },
+  };
+  const res = validateConfig(bad);
+  assert.equal(res.ok, false);
+  assert.ok(res.errors.length >= 7, res.errors.join("\n"));
+});
+
+test("mergeSettings переносит sandbox.extraAllowedDomains из .agentic-sdlc.json в .claude/settings.json без дублей", () => {
+  const kit = { modelSettings: {}, hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "guard.mjs" }] }] } };
+  const cfg = { sandbox: { extraAllowedDomains: ["api.stripe.com", "*.supabase.co"] } };
+  const merged = mergeSettings({ sandbox: { network: { allowedDomains: ["api.stripe.com"] } } }, kit, cfg);
+  assert.deepEqual(merged.sandbox.network.allowedDomains, ["api.stripe.com", "*.supabase.co"]);
 });

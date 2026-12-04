@@ -26,17 +26,17 @@
 
 ### P0 — Безопасность, цепочка поставок и стоимость (High Leverage)
 
-1. **Пиннинг сторонних навыков (Supply-Chain Security)**
-   - *Сейчас:* `skills.json` клонирует сторонние репозитории на последнем коммите ветки (`HEAD`). Хотя код из них не запускается, скомпрометированный upstream-репозиторий может незаметно внедрить **prompt injection** в `SKILL.md` при `init` / `update` / `home`.
-   - *Улучшение:* поддержать опциональный lock-файл (`skills.lock.json` с точными commit SHA + SHA-256 хешами) и флаг `--frozen-skills` (по умолчанию в CI / production VM), а обновление делать отдельной командой `agentic-sdlc skills-upgrade` с диффом.
+1. **Пиннинг сторонних навыков (Supply-Chain Security)** ✅ *(реализовано в v1.2)*
+   - При установке и обновлении формируется `.agents/skills/skills.lock.json` с точным commit SHA и SHA-256 хешем всех файлов каждого стороннего навыка.
+   - В режиме `--frozen-skills` (включён по умолчанию в пресете `strict`) скачивание идёт строго на зафиксированный коммит, а при несовпадении SHA-256 установка блокируется без перезаписи локальной копии.
+   - Добавлена команда `agentic-sdlc skills-upgrade [--dry-run]` и проверка целостности `skills.lock.json` в `doctor`.
 
 2. **Контроль бюджета токенов, циклов и Circuit Breakers** ✅ *(реализовано в v1.1)*
    - Добавлены лимиты стоимости `--max-cost-usd` во все AI-workflows (`REVIEW_MAX_COST_USD`, `ADVERSARIAL_MAX_COST_USD`, `RETRO_MAX_COST_USD`, `EVALS_MAX_COST_USD`).
    - В `review.yml` встроен circuit breaker (`REVIEW_MAX_ROUNDS`, по умолчанию 5): при достижении лимита раундов на ветке авто-ревью останавливается с эскалацией владельцу (перезапуск возможен вручную через `workflow_dispatch`).
 
-3. **Конфигурируемый единый файл политики (`.agentic-sdlc.json`)** *(частично реализовано в v1.1)*
-   - *Сделано в v1.1:* введён `.agentic-sdlc.json` (версия, пресет, трекер, префикс, авторизация, стек) и команда `agentic-sdlc doctor`.
-   - *Дальше (v1.2):* расширить конфиг на разрешённые домены песочницы, кастомные модели и правила авто-фикса.
+3. **Конфигурируемый единый файл политики (`.agentic-sdlc.json`)** ✅ *(реализовано в v1.1–v1.2)*
+   - Единая схема `.agentic-sdlc.json` (`preset`, `tracker`, `prefix`, `auth`, `skills.frozen`, `ci`, `models`, `sandbox.extraAllowedDomains`) с валидацией `validateConfig` в `doctor` и синхронизацией `extraAllowedDomains` в `.claude/settings.json` при `update`.
 
 ---
 
@@ -96,6 +96,6 @@
 | Фаза | Фокус | Ключевые задачи | Критерий готовности |
 |---|---|---|---|
 | **v1.1** ✅ | Надёжность и DX | `agentic-sdlc doctor`, пресеты (`lite`/`standard`/`strict`), `.agentic-sdlc.json`, лимиты стоимости (`--max-cost-usd`) и circuit breaker в `review.yml` | Реализовано |
-| **v1.2** | Безопасность и единый конфиг | `skills.lock.json` с SHA-пиннингом, `sdlc.config.json` | 100% воспроизводимая установка навыков без риска upstream prompt injection |
+| **v1.2** ✅ | Безопасность и единый конфиг | `skills.lock.json` с SHA-пиннингом и SHA-256 проверкой, `--frozen-skills`, `skills-upgrade`, расширенная схема `.agentic-sdlc.json` | Реализовано |
 | **v1.3** | Durability и качество проверок | Checkpoint состояния этапов, расширенные мутации + параллельный `mutation-check.mjs`, пакеты `go`/`rust` | Прерванная сессия возобновляется без повтора шагов; мутационный гейт быстрее в 3× |
 | **v2.0** | Мульти-харнесс и наблюдаемость | Генерация агентов под Claude/Codex/Gemini, кросс-модельный `adversarial`, метрики SLO и Git provenance trailers | Конвейер не привязан к одному вендору LLM, качество измеримо на каждом релизе |
