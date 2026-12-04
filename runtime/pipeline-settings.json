@@ -1,0 +1,86 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.azure/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.cyrus/.env)",
+      "Read(~/.cyrus/config.json)",
+      "Read(~/.cyrus/config.json.*)",
+      "Read(~/.cyrus/certs/**)",
+      "Read(~/.claude.json)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.config/anthropic/**)",
+      "Read(~/.config/gh/hosts.yml)",
+      "Edit(~/.cyrus/.env)",
+      "Edit(~/.cyrus/config.json)",
+      "Edit(~/.claude/settings.json)",
+      "Edit(~/.claude/hooks/**)",
+      "Edit(~/.config/**)",
+      "Edit(~/.local/bin/**)",
+      "Edit(~/.agentic-sdlc-kit/**)",
+      "Edit(~/.bashrc)",
+      "Edit(~/.zshrc)",
+      "Edit(~/.profile)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "allowWrite": ["~/.cache", "~/.npm", "~/.bun", "/tmp"]
+    },
+    "credentials": {
+      "files": [
+        { "path": "~/.ssh", "mode": "deny" },
+        { "path": "~/.gnupg", "mode": "deny" },
+        { "path": "~/.aws", "mode": "deny" },
+        { "path": "~/.azure", "mode": "deny" },
+        { "path": "~/.config/gcloud", "mode": "deny" },
+        { "path": "~/.config/gh/hosts.yml", "mode": "deny" },
+        { "path": "~/.cyrus/.env", "mode": "deny" },
+        { "path": "~/.cyrus/config.json", "mode": "deny" },
+        { "path": "~/.cyrus/certs", "mode": "deny" },
+        { "path": "~/.claude.json", "mode": "deny" },
+        { "path": "~/.claude/.credentials.json", "mode": "deny" },
+        { "path": "~/.config/anthropic", "mode": "deny" }
+      ],
+      "envVars": [
+        { "name": "CLAUDE_CODE_OAUTH_TOKEN", "mode": "deny" },
+        { "name": "ANTHROPIC_API_KEY", "mode": "deny" },
+        { "name": "OPENAI_API_KEY", "mode": "deny" },
+        { "name": "LINEAR_CLIENT_SECRET", "mode": "deny" },
+        { "name": "LINEAR_WEBHOOK_SECRET", "mode": "deny" },
+        { "name": "LINEAR_API_KEY", "mode": "deny" },
+        { "name": "JIRA_API_TOKEN", "mode": "deny" },
+        { "name": "AWS_SECRET_ACCESS_KEY", "mode": "deny" }
+      ]
+    },
+    "network": {
+      "strictAllowlist": true,
+      "allowedDomains": [
+        "github.com",
+        "*.github.com",
+        "*.githubusercontent.com",
+        "registry.npmjs.org",
+        "*.npmjs.org",
+        "npmjs.com",
+        "registry.yarnpkg.com",
+        "bun.sh",
+        "nodejs.org",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "pythonhosted.org",
+        "proxy.golang.org",
+        "sum.golang.org",
+        "crates.io",
+        "index.crates.io",
+        "static.crates.io"
+      ],
+      "deniedDomains": ["169.254.169.254", "metadata.google.internal"]
+    }
+  }
+}

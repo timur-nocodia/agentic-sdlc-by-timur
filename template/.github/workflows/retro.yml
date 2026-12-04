@@ -1,0 +1,78 @@
+name: retro
+
+# Разбор недели: замечания ревьюера, которые повторяются, становятся правилами. Замечания — артефакты review-findings
+# (итог ревью по REVIEW.md) за 7 дней. Правило, нарушенное в двух PR и больше, Claude дописывает в REVIEW.md
+# («Повторяющиеся замечания») или CODING_STANDARDS.md и открывает PR «[retro] …» — его утверждает владелец.
+# Повторов нет — модель не вызывается.
+# Поставлено agentic-sdlc init.
+on:
+  schedule:
+    - cron: "23 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  retro:
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Повторы в замечаниях ревьюера за неделю
+        id: repeats
+        run: |
+          since="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          dir="$RUNNER_TEMP/findings"
+          mkdir -p "$dir"
+          echo '[]' > "$dir/none.json"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=review-findings&per_page=100" \
+            -q ".artifacts[] | select(.created_at >= \"$since\" and (.expired | not)) | \"\(.id) \(.workflow_run.head_branch)\"" |
+          while read -r id branch; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$dir/$id.zip"
+            unzip -p "$dir/$id.zip" review-findings.json | jq --arg b "$branch" '[.[] | . + {branch: $b}]' > "$dir/$id.json" || rm -f "$dir/$id.json"
+            rm -f "$dir/$id.zip"
+          done
+          # Одна ветка — один PR: повтор — правило в двух ветках и больше.
+          jq -s 'add | group_by(.rule) | map({rule: .[0].rule, prs: ([.[].branch] | unique), count: length, examples: .[:3]})
+                 | map(select((.prs | length) >= 2)) | sort_by(-.count)' "$dir"/*.json > "$RUNNER_TEMP/repeats.json"
+          jq -r '.[] | "\(.rule): \(.count) раз в \(.prs | length) PR"' "$RUNNER_TEMP/repeats.json"
+          echo "count=$(jq length "$RUNNER_TEMP/repeats.json")" >> "$GITHUB_OUTPUT"
+      - uses: anthropics/claude-code-action@v1
+        if: steps.repeats.outputs.count != '0'
+        with:
+          {{CLAUDE_AUTH_INPUT}}
+          github_token: ${{ github.token }}
+          prompt: |
+            Разбор недели в репозитории ${{ github.repository }}. В `${{ runner.temp }}/repeats.json` — замечания
+            ревьюера, которые повторились в двух PR и больше: правило (`rule`), ветки PR, число, примеры с файлом и сутью.
+
+            1. Прочитай `REVIEW.md` и `CODING_STANDARDS.md`. Для каждого повтора:
+               - правило уже есть в `CODING_STANDARDS.md` — допиши в раздел «Повторяющиеся замечания» `REVIEW.md`
+                 одну строку: что повторяется, ссылка на пункт, короткий пример из `repeats.json`;
+               - правила нет — допиши пункт в подходящий раздел `CODING_STANDARDS.md` в стиле файла: что нельзя,
+                 почему, *Исправление:*.
+               Не дублируй то, что уже написано. Не выдумывай правил, которых нет в повторах.
+            2. Нечего дописывать — остановись, ничего не создавай.
+            3. Ветка `retro/<сегодняшняя дата>` от `main`, один коммит «Разбор недели: <кратко>», пуш, PR в `main`
+               с названием «[retro] Разбор недели: <кратко>». Описание — по `.github/pull_request_template.md`:
+               что повторялось и сколько раз, что дописано; «Опасность слияния» — «обратимо» и «одно приложение».
+            Пиши по-русски.
+          claude_args: |
+            --model ${{ vars.RETRO_MODEL || 'claude-opus-5-5' }}
+            --effort medium
+            --max-turns 30
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(gh pr create:*)"
+      # PR, открытый с github.token, не запускает проверки сам — запускаем, как после пушей ревьюера.
+      - name: Проверки PR разбора
+        if: steps.repeats.outputs.count != '0'
+        run: |
+          pr="$(gh pr list --state open --search 'head:retro/' --json number,headRefName -q 'sort_by(.number) | last | "\(.number) \(.headRefName)"')"
+          [ -n "$pr" ] || { echo "PR разбора нет — дописывать было нечего."; exit 0; }
+          set -- $pr
+          gh workflow run ci.yml --ref "$2" -f pr="$1"
+          echo "PR #$1: проверки запущены."

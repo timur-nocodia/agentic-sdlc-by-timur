@@ -1,0 +1,57 @@
+name: mutation
+
+# Мутационный гейт: в изменённые строки кода по одной вносятся поломки; тесты PR должны их заметить.
+# Ловит тесты, которые не могут упасть. LLM-токены не тратит. Поставлено agentic-sdlc init.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Номер PR
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  mutation:
+    name: mutation-gate
+    if: ${{ github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
+      ACCEPTANCE_CMD: {{ACCEPTANCE_CMD}}
+      # Порог доли замеченных поломок, %. Переменная репозитория MUTATION_MIN меняет его без правки файла.
+      MUTATION_MIN: ${{ vars.MUTATION_MIN || '60' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
+          fetch-depth: 0
+{{INSTALL_STEPS}}
+      - name: Поломки в изменённых строках
+        id: gate
+        continue-on-error: true
+        env:
+          MUTATION_REPORT: ${{ runner.temp }}/mutation-report.md
+        run: node .github/scripts/mutation-check.mjs "origin/${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}"
+      - name: Отчёт в PR и вердикт
+        if: ${{ !cancelled() }}
+        env:
+          MUTATION_REPORT: ${{ runner.temp }}/mutation-report.md
+        run: |
+          if [ -f "$MUTATION_REPORT" ]; then
+            cat "$MUTATION_REPORT" >> "$GITHUB_STEP_SUMMARY"
+            id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate -q '.[] | select(.body | startswith("<!-- mutation-gate -->")) | .id' | head -1)"
+            if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$MUTATION_REPORT" > /dev/null
+            elif grep -q "Доля замеченных" "$MUTATION_REPORT"; then gh pr comment "$PR" --body-file "$MUTATION_REPORT"; fi
+          fi
+          [ "${{ steps.gate.outcome }}" = "success" ]

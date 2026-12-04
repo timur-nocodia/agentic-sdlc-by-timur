@@ -1,0 +1,111 @@
+name: adversarial
+
+# Состязательный тестировщик: после реализации пишет свои тесты по спеке, которых автор кода не видел, и пытается
+# сломать код. Тесты не коммитит — только отчёт в PR. Упали — проверка красная, ведущий возвращает работу исполнителю.
+# Поставлено agentic-sdlc init.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: read
+
+concurrency:
+  group: adversarial-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  adversarial:
+    name: adversarial-tests
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: origin/${{ github.event.pull_request.base.ref }}
+      ACCEPTANCE_CMD: {{ACCEPTANCE_CMD}}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+{{INSTALL_STEPS}}
+      - name: PR с кодом и зелёными проверками?
+        id: kind
+        run: |
+          files="$(git diff --name-only "$(git merge-base "$BASE" HEAD)"...HEAD)"
+          if ! echo "$files" | grep -qvE '^openspec/changes/'; then echo "PR только со спекой — тестировать нечего."; exit 0; fi
+          # Тестировщик тратит токены: запускаем его только на коде, который прошёл обычные проверки.
+          sha="$(git rev-parse HEAD)"
+          for i in $(seq 1 60); do
+            state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" -q '[.check_runs[] | select(.name == "checks")] | sort_by(.started_at) | last | (.status + ":" + (.conclusion // ""))')"
+            case "$state" in
+              completed:success) echo "code=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+              completed:*) echo "Проверка checks не зелёная ($state) — тестировщик не запускается."; exit 0 ;;
+            esac
+            sleep 20
+          done
+          echo "Проверка checks не завершилась за 20 минут — тестировщик не запускается."
+      - uses: anthropics/claude-code-action@v1
+        id: tester
+        if: steps.kind.outputs.code == 'true'
+        with:
+          {{CLAUDE_AUTH_INPUT}}
+          github_token: ${{ github.token }}
+          allowed_bots: "*"
+          prompt: |
+            Ты — состязательный тестировщик. Репозиторий ${{ github.repository }}, PR №${{ github.event.pull_request.number }}.
+            Автора кода и его рассуждений ты не знаешь. Твоя задача — найти, где код не делает того, что обещает спека.
+            Тебе не важно, чтобы тесты прошли: важно, чтобы они честно проверяли обещанное.
+
+            1. Что обещано: изменение OpenSpec этого PR — `git diff --name-only origin/${{ github.event.pull_request.base.ref }}...HEAD -- openspec/` (в архиве
+               `openspec/changes/archive/*/` или в `openspec/changes/<имя>/`): `proposal.md`, `specs/**/spec.md`,
+               `acceptance.md` (утверждённые приёмочные тесты — их не повторяй). Нет изменения OpenSpec — обещания
+               берутся из описания PR (`gh pr view ${{ github.event.pull_request.number }}`; для бага — «Как воспроизвести»)
+               и из комментариев-описаний изменённых модулей и функций.
+            2. Как вызывать: публичные входы изменённых модулей (`git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`), стиль и помощники —
+               из существующих тестов проекта. Правила тестов — `CODING_STANDARDS.md`, команды — `AGENTS.md`.
+            3. Напиши 5–15 тестов в папке `adversarial-tests/` (в имени файла — `.test.` или `test_` по стеку проекта):
+               границы и пустые значения, сценарии отказа, повторы и порядок, сочетания условий из спеки, которых нет
+               в приёмочных тестах, и признаки подгонки — значения, отличные от тех, что в приёмочных тестах.
+               Каждый тест — с конкретным ожиданием из обещанного. Не тестируй то, чего никто не обещал.
+            4. Прогони: `{{ACCEPTANCE_CMD}} adversarial-tests/` (если команда не принимает папку, как `node --test` в Node 22, —
+               перечисли файлы). Тест упал из-за ошибки в самом тесте — исправь тест.
+               Упал, потому что код не делает обещанного, — оставь.
+            5. Запиши итог в `adversarial-tests/result.json`: `{"failed": <число упавших по вине кода>, "total": <всего>}`
+               и отчёт в `adversarial-tests/report.md` (эти два файла нужны всегда: проверять нечего — `{"failed": 0, "total": 0}`
+               и одна строка в отчёте, почему): таблица «тест → что проверяет (цитата спеки) → результат»,
+               а для каждого упавшего — код теста и вывод. Писать можно только в `adversarial-tests/`; ничего не коммить.
+            Файлы пиши только инструментами Write и Edit (папку они создают сами), не через Bash. Bash — только команды из
+            разрешённых, по одной: без `>`, `|`, `&&`, `;` — такие команды отклоняются.
+            Пиши по-русски.
+          claude_args: |
+            --model ${{ vars.ADVERSARIAL_MODEL || 'claude-sonnet-5-5' }}
+            --effort high
+            --max-turns 60
+            --allowedTools "Read,Glob,Grep,Write(adversarial-tests/**),Edit(adversarial-tests/**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(ls:*),Bash(cat:*),Bash({{ACCEPTANCE_RUNNER}}:*)"
+            --disallowedTools "Bash(git push:*),Bash(git commit:*),Bash(gh pr merge:*),Bash(gh pr close:*)"
+      - name: Отчёт в PR и вердикт
+        if: steps.kind.outputs.code == 'true' && !cancelled()
+        env:
+          EXECUTION_FILE: ${{ steps.tester.outputs.execution_file }}
+        run: |
+          if [ ! -f adversarial-tests/result.json ]; then
+            echo "Тестировщик не оставил итог — проверка не выполнена."
+            # Частая причина — отклонённые действия (запись не туда, Bash с перенаправлением): показать какие.
+            if [ -f "$EXECUTION_FILE" ]; then
+              jq -r '[.[] | select(.type == "result")] | last | .permission_denials // [] | .[]
+                | "отклонено: \(.tool_name) \(.tool_input | tostring | .[0:200])"' "$EXECUTION_FILE" || true
+            fi
+            exit 1
+          fi
+          failed="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("adversarial-tests/result.json","utf8")).failed)')"
+          { echo "<!-- adversarial-tests -->"; echo "## Состязательный тестировщик"; echo; cat adversarial-tests/report.md; } > "$RUNNER_TEMP/report.md"
+          id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate -q '.[] | select(.body | startswith("<!-- adversarial-tests -->")) | .id' | head -1)"
+          if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$RUNNER_TEMP/report.md" > /dev/null
+          else gh pr comment "$PR" --body-file "$RUNNER_TEMP/report.md"; fi
+          if [ "$failed" != "0" ]; then echo "Упало тестов по вине кода: $failed — подробности в комментарии к PR."; exit 1; fi
+          echo "Все тесты тестировщика прошли."

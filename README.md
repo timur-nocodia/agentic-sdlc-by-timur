@@ -1,0 +1,200 @@
+# agentic-sdlc
+
+Универсальный open-source конвейер агентской разработки (**Agentic SDLC**), который подключается к любому git-репозиторию одной командой.
+
+Вместо «вайб-кодинга» без контроля конвейер выстраивает воспроизводимый инженерный процесс: **спека до кода (OpenSpec) → приёмочные тесты до кода → реализация по TDD → независимая приёмка → детерминированные CI-гейты → AI-ревью и еженедельное ретро**.
+
+```mermaid
+flowchart LR
+    A["Задача в трекере\n(GitHub / Linear / Jira)"] --> B["PR #1: Спека OpenSpec\n+ acceptance.md"]
+    B --> C{"Утверждение\nвладельцем"}
+    C --> D["test-author:\nприёмочные тесты (Red)"]
+    D --> E["implementer:\nкод по TDD (Green)"]
+    E --> F["test-auditor:\nнезависимая приёмка"]
+    F -->|ВОЗВРАТ| E
+    F -->|ПРИНЯТО| G["PR #2 + CI-гейты:\ncheck-acceptance, Red→Green,\nmutation-gate, adversarial, claude-review"]
+    G --> H["Еженедельное ретро\n→ правила в REVIEW.md"]
+```
+
+---
+
+## Быстрый старт
+
+Запусти в корне своего репозитория (чистое git-дерево, Node.js 20+):
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur init
+```
+
+Для локальной установки без обращений к GitHub API (не нужен `gh` и права админа):
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur init --local --tracker github --description "Описание проекта" --yes
+```
+
+Мастер спросит трекер задач (`github`, `linear`, `jira`, `custom`, `none`), префикс задач и описание проекта одной фразой, покажет план и после подтверждения настроит:
+
+1. **OpenSpec** (`openspec init` для Claude и Codex) и `openspec/config.yaml` с правилами оформления спецификаций.
+2. **Правила и навыки для агентов:** `AGENTS.md` (с автодетектом команд вашего стека), `CLAUDE.md`, `CODING_STANDARDS.md`, `REVIEW.md`, навыки в `.agents/skills/` (`.claude/skills` — симлинк) и шаблон PR.
+3. **Пакет исполнителя:** процесс `sdlc-flow`, триаж поддержки `support-triage`, субагенты `.claude/agents/` (`test-author`, `implementer`, `test-auditor`), хук-охранник `.claude/hooks/guard.mjs` и `.claude/settings.json`.
+4. **CI-конвейер (`.github/workflows/`):**
+   - `ci.yml` — проверка оформления PR, гейты приёмочных тестов (`check-acceptance.mjs` + `Red → Green`), линтер/типы/тесты стека, валидация OpenSpec.
+   - `mutation.yml` — мутационный гейт по изменённым строкам PR (без затрат LLM).
+   - `adversarial.yml` — независимый агент-тестировщик по спеке.
+   - `review.yml` — AI-ревьюер в три прохода (ошибки, безопасность, соответствие спеке) с авто-фиксами и структурированным итогом.
+   - `retro.yml` — еженедельный разбор повторяющихся замечаний ревьюера с PR в `REVIEW.md` / `CODING_STANDARDS.md`.
+5. **Защита ветки и CODEOWNERS** (если запущено без `--local`): `.github/CODEOWNERS`, переменная `ISSUE_PREFIX`, ruleset ветки по умолчанию (только PR, аппрув владельца кода, зелёный `checks`).
+
+---
+
+## Поддерживаемые стеки
+
+Автоопределение стека из коробки:
+
+| Стек | Что определяется автоматически | Пакет навыков (`packs/`) |
+|---|---|---|
+| **Node.js / TypeScript** (`npm`, `pnpm`, `yarn`) | lock-файл, версия Node, `lint`, `typecheck`/`tsc`, `vitest`/`jest`/`node --test`, `build` | `ts` (`testing-typescript`) |
+| **Bun / TypeScript** | `bun.lock` / `packageManager`, `bun run`, `bun test`, `bunx tsc` | `ts` (`testing-typescript`) |
+| **React / Next.js** | зависимости `react` или `next` | `react` (`vercel-react-best-practices`) |
+| **Python** | `pyproject.toml` / `requirements*.txt`, `ruff`, `mypy`, `pytest` | `python` (`testing-python`) |
+| **Go** | `go.mod`, версия Go, `go vet ./...`, `go test ./...` | базовые правила `CODING_STANDARDS.md` |
+| **Rust** | `Cargo.toml`, `cargo clippy --all-targets`, `cargo test` | базовые правила `CODING_STANDARDS.md` |
+| **Любой другой стек** | оформление PR, приёмочные гейты и OpenSpec; команды стека дописываются в `AGENTS.md` | базовые правила `CODING_STANDARDS.md` |
+
+---
+
+## Роли и защита от подгонки (Anti-Reward-Hacking)
+
+Главная проблема автономных агентов — склонность ослаблять тесты или подгонять код под конкретные тестовые значения. В `agentic-sdlc` это решается разделением ролей и детерминированными гейтами:
+
+| Роль | Кто | Модель по умолчанию | Ответственность |
+|---|---|---|---|
+| **Ведущий** | основная сессия (`sdlc-flow`) | `claude-opus-5-5` (medium) | определяет шаг, планирует, раздаёт задачи, проверяет дифф, сдаёт PR |
+| **`test-author`** | субагент | `claude-sonnet-5-5` (high) | пишет приёмочные тесты (`*acceptance*`) по сценариям спеки *до кода* |
+| **`implementer`** | субагент | `claude-sonnet-5-5` (high) | пишет код по TDD; редактирование `*acceptance*` заблокировано хуком |
+| **`test-auditor`** | субагент (read-only) | `claude-opus-5-5` (medium) | независимая приёмка: покрытие сценариев, Red→Green в worktree, поиск подгонки и мусора (`anti-slop`) |
+
+### Детерминированные гейты
+
+- **PreToolUse-хук (`.claude/hooks/guard.mjs`):** блокирует правку приёмочных тестов для `implementer`, любые правки для `test-auditor`, добавление `.only`/`.skip`/`@pytest.mark.skip`, `git push --force`, `--no-verify`, а в режиме автономного конвейера (`AGENTIC_SDLC_PIPELINE=1`) запрещает ведущему писать код в обход субагентов.
+- **Приёмочные гейты (`.github/scripts/check-acceptance.mjs`):**
+  - PR спеки обязан содержать `acceptance.md` с тестом на каждый сценарий из `spec.md`.
+  - PR с кодом обязан перенести утверждённые тесты 1-в-1 в файлы `*acceptance*` отдельным коммитом `Тесты: …` (и только тесты внутри него).
+  - Гейт `--red` проверяет в изолированном `git worktree`, что на первом коммите тестов приёмочные тесты действительно **падали до кода**.
+- **Мутационный гейт (`.github/scripts/mutation-check.mjs`):** вносит одиночные мутации в изменённые строки PR (`===`→`!==`, `<`→`>=`, `&&`→`||`, `true`→`false`, `+`→`-`) и прогоняет тесты PR. Если доля замеченных поломок ниже порога (`MUTATION_MIN`, по умолчанию 60%) — гейт красный.
+- **Состязательный тестировщик (`.github/workflows/adversarial.yml`):** независимый агент без контекста автора читает спеку и пишет 5–15 собственных тестов, проверяя граничные случаи и попытки подгонки.
+- **Триаж поддержки (`support-triage`):** read-only разбор тикетов поддержки с классификацией (`bug`, `user_case`, `feature`, `billing`, `security`, `data_loss`, `prod_down`, `test_or_spam`), защитой от prompt injection и структурированным JSON-вердиктом.
+
+---
+
+## Настройка через GitHub Variables и Secrets
+
+Все параметры CI переопределяются без редактирования workflow-файлов:
+
+### Secrets (выбери один способ авторизации Claude)
+
+| Секрет | Когда нужен |
+|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | По умолчанию (`--auth oauth`): токен подписки из `claude setup-token` |
+| `ANTHROPIC_API_KEY` | При `--auth api-key`: ключ Anthropic API |
+
+### Repository / Organization Variables
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `ISSUE_PREFIX` | `#` (для GitHub Issues) | Префикс задачи в заголовке PR: `#` (`[#123] …`), латинский ключ (`[PROJ-123] …`) или `NONE` (без проверки префикса) |
+| `RUNS_ON` | `ubuntu-latest` | Раннер GitHub Actions для `ci`, `review`, `adversarial`, `mutation`, `retro` |
+| `EVALS_RUNS_ON` | `ubuntu-latest` | Раннер с поддержкой `bubblewrap` для `evals.yml` |
+| `MUTATION_MIN` | `60` | Минимальный процент убитых мутантов (%) для `mutation-gate` |
+| `REVIEW_MODEL` | `claude-opus-5-5` | Модель AI-ревьюера (`review.yml`) |
+| `ADVERSARIAL_MODEL` | `claude-sonnet-5-5` | Модель состязательного тестировщика (`adversarial.yml`) |
+| `RETRO_MODEL` | `claude-opus-5-5` | Модель еженедельного ретро (`retro.yml`) |
+
+---
+
+## Команды CLI
+
+### 1. Подключить репозиторий (`init`)
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur init [ключи]
+```
+
+| Ключ | Описание |
+|---|---|
+| `--tracker <тип>` | `github` (по умолчанию), `linear`, `jira`, `custom`, `none` |
+| `--prefix <KEY>` | Префикс задач (`#`, `PROJ`, `NONE`) |
+| `--project <имя>` | Имя проекта (по умолчанию — имя репозитория) |
+| `--description <текст>` | Описание проекта одной фразой |
+| `--auth <тип>` | `oauth` (`CLAUDE_CODE_OAUTH_TOKEN`) или `api-key` (`ANTHROPIC_API_KEY`) |
+| `--runner <метка>` | Кастомный раннер (запишет переменную `RUNS_ON`) |
+| `--bot <username>` | Опционально: пригласить GitHub-бота коллаборатором с правом `push` |
+| `--local` | Только файлы и локальный коммит (без пуша и настроек GitHub) |
+| `--force` | Перезаписать уже существующие файлы конвейера |
+| `--yes` | Без интерактивных вопросов |
+
+### 2. Обновить пакет в подключённом репозитории (`update`)
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur update --task '#42'
+# или для Linear/Jira:
+npx github:timur-nocodia/agentic-sdlc-by-timur update --task PROJ-123
+```
+
+Создаёт ветку `agentic-sdlc/<версия>`, обновляет навыки, субагентов, хук и скрипты проверок (не трогая ваши `ci.yml`, `CODING_STANDARDS.md`, `REVIEW.md`, `openspec/config.yaml` и `CODEOWNERS`) и открывает PR. Без `--task` делает только локальный коммит в ветке.
+
+### 3. Установить глобально в `~/.claude` (`home`)
+
+Чтобы навыки и субагенты работали в любой папке на ноутбуке или сервере:
+
+```bash
+npx -y github:timur-nocodia/agentic-sdlc-by-timur home [--hook] [--models] [--pipeline]
+```
+
+- `--hook` — включить хук-охранник во всех проектах.
+- `--models` — прописать уровни рассуждений в `~/.claude/settings.json`.
+- `--pipeline` — включить режим автономного конвейера (`AGENTIC_SDLC_PIPELINE=1`) и строгую песочницу `bubblewrap` (`runtime/pipeline-settings.json`) с блокировкой чтения секретов хоста и strict allowlist сети.
+
+Для Linux-серверов и ВМ агентов есть скрипт автообновления с опциональным таймером systemd и опциональным адаптером Cyrus (`runtime/adapters/cyrus/`):
+
+```bash
+git clone https://github.com/timur-nocodia/agentic-sdlc-by-timur ~/.agentic-sdlc-kit
+~/.agentic-sdlc-kit/runtime/install-agent-home.sh --hook --models --timer
+# Для ВМ с оркестратором Cyrus:
+~/.agentic-sdlc-kit/runtime/install-agent-home.sh --cyrus --timer
+```
+
+Аналитика реальных сессий агента (модели, вызовы навыков и субагентов, ходы):
+
+```bash
+python3 runtime/session-stats.py /путь/к/логам
+```
+
+---
+
+## Навыки и сторонние источники
+
+В пакете лежат собственные навыки (`sdlc-flow`, `support-triage`, `anti-slop`, `card`, `testing-typescript`, `testing-python`) и манифест сторонних источников `skills.json` (`karpathy-guidelines`, `mattpocock/skills`, `openspec-schemas`, `vercel-labs/agent-skills`).
+
+При `init`, `update` и `home` сторонние навыки подтягиваются из их репозиториев с фиксацией коммита и даты в `.agents/skills/SOURCES.md`. Для офлайн-режима и тестов используется `AGENTIC_SDLC_SKILLS_OFFLINE=1`.
+
+---
+
+## Тестирование и Behavioral Evals
+
+```bash
+# Модульные и интеграционные тесты пакета (без зависимостей и без LLM)
+npm test
+```
+
+Поведение самого исполнителя на реальных моделях проверяется через `claude plugin eval` — см. [evals/README.md](evals/README.md).
+
+---
+
+## Планы развития и ресерч
+
+Детальный аудит конвейера и приоритизированный план оптимизаций на базе исследований Agentic SDLC (lockfile для навыков, контроль бюджета токенов, durable workflow state, кросс-модельное ревью, мульти-харнесс под Codex/Gemini, `doctor` и пресеты `lite`/`standard`/`strict`) — в [ROADMAP.md](ROADMAP.md).
+
+## Лицензия
+
+[MIT](LICENSE)

@@ -1,0 +1,100 @@
+{
+  "sources": {
+    "karpathy": {
+      "url": "https://github.com/multica-ai/andrej-karpathy-skills"
+    },
+    "mattpocock": {
+      "url": "https://github.com/mattpocock/skills"
+    },
+    "openspec-schemas": {
+      "url": "https://github.com/intent-driven-dev/openspec-schemas"
+    },
+    "vercel": {
+      "url": "https://github.com/vercel-labs/agent-skills"
+    }
+  },
+  "skills": [
+    {
+      "name": "karpathy-guidelines",
+      "source": "karpathy",
+      "path": "skills/karpathy-guidelines"
+    },
+    {
+      "name": "tdd",
+      "source": "mattpocock",
+      "path": "skills/engineering/tdd"
+    },
+    {
+      "name": "diagnosing-bugs",
+      "source": "mattpocock",
+      "path": "skills/engineering/diagnosing-bugs"
+    },
+    {
+      "name": "grill-me",
+      "source": "mattpocock",
+      "path": "skills/productivity/grill-me"
+    },
+    {
+      "name": "grilling",
+      "source": "mattpocock",
+      "path": "skills/productivity/grilling"
+    },
+    {
+      "name": "writing-for-agents",
+      "source": "mattpocock",
+      "path": "skills/productivity/writing-for-agents"
+    },
+    {
+      "name": "code-review",
+      "source": "mattpocock",
+      "path": "skills/engineering/code-review"
+    },
+    {
+      "name": "codebase-design",
+      "source": "mattpocock",
+      "path": "skills/engineering/codebase-design"
+    },
+    {
+      "name": "improve-codebase-architecture",
+      "source": "mattpocock",
+      "path": "skills/engineering/improve-codebase-architecture"
+    },
+    {
+      "name": "domain-modeling",
+      "source": "mattpocock",
+      "path": "skills/engineering/domain-modeling"
+    },
+    {
+      "name": "pr",
+      "source": "mattpocock",
+      "path": "skills/engineering/pr"
+    },
+    {
+      "name": "retro",
+      "source": "mattpocock",
+      "path": "skills/engineering/retro"
+    },
+    {
+      "name": "openspec-linearized",
+      "source": "openspec-schemas",
+      "path": ".codex/skills/openspec-linearized"
+    },
+    {
+      "name": "vercel-react-best-practices",
+      "source": "vercel",
+      "path": "skills/react-best-practices",
+      "exclude": [
+        "AGENTS.md",
+        "README.md",
+        "metadata.json"
+      ],
+      "pack": "react",
+      "about": "React и Next.js: правила производительности Vercel"
+    }
+  ],
+  "retired": [
+    "test-driven-development",
+    "verification-before-completion",
+    "systematic-debugging"
+  ]
+}

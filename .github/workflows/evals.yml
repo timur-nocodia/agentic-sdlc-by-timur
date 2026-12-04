@@ -1,0 +1,117 @@
+name: evals
+
+# Проверки пакета. selftest — модульные тесты и самопроверка задач, без модели, на каждый PR.
+# evals — задачи с известным правильным исходом (evals/cases) на настоящих моделях: исполнитель собирается плагином
+# (evals/build-plugin.mjs) и проходит их в песочнице. Прогоны тратят токены, поэтому запускаются, только когда
+# меняется поведение исполнителя, раз в неделю (сторонние навыки берутся свежими) и вручную.
+# Свой раннер для selftest — переменная RUNS_ON; для evals (где нужен bubblewrap) — EVALS_RUNS_ON.
+# Черновик PR прогонов не запускает — они начнутся, когда PR станет готов к ревью.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Прогонов на задачу
+        default: "1"
+      case:
+        description: Какие задачи (шаблон имени)
+        default: "*"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: evals-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm test
+
+  changes:
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    outputs:
+      behavior: ${{ steps.diff.outputs.behavior }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        name: Меняется поведение исполнителя?
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "behavior=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")"
+          if echo "$files" | grep -qE '^(template/\.agents/|template/\.claude/|packs/|runtime/adapters/cyrus/|skills\.json$|evals/)'; then
+            echo "behavior=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Навыки, субагенты, хук и задачи не менялись — прогоны не нужны."
+          fi
+
+  evals:
+    needs: [selftest, changes]
+    if: needs.changes.outputs.behavior == 'true' && !github.event.pull_request.draft && (secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '')
+    runs-on: ${{ vars.EVALS_RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 180
+    env:
+      RUNS: ${{ github.event.inputs.runs || (github.event_name == 'schedule' && '3') || '1' }}
+      CASE: ${{ github.event.inputs.case || '*' }}
+      THRESHOLD: "0.75"
+      EVALS_MODEL: ${{ vars.EVALS_MODEL || 'claude-opus-5-5' }}
+      EVALS_JUDGE_MODEL: ${{ vars.EVALS_JUDGE_MODEL || 'claude-sonnet-5-5' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Песочница Claude Code (bubblewrap)
+        run: |
+          command -v bwrap >/dev/null && command -v socat >/dev/null && command -v rg >/dev/null ||
+            { sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq bubblewrap socat ripgrep >/dev/null; }
+          bwrap --ro-bind / / --dev /dev --unshare-user --unshare-net true || {
+            echo "::error::bubblewrap не запускается на этом раннере: нужны непривилегированные пространства имён (задай EVALS_RUNS_ON)"; exit 1; }
+      - name: Claude Code
+        run: |
+          npm install --silent --prefix "$RUNNER_TEMP/cc" @anthropic-ai/claude-code
+          echo "$RUNNER_TEMP/cc/node_modules/.bin" >> "$GITHUB_PATH"
+      - run: node evals/build-plugin.mjs .eval-plugin
+      - name: Прогоны
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          set +e
+          claude plugin eval .eval-plugin --case "$CASE" \
+            --trust-plugin --scaffold --allow-tools Bash Write Edit --ablation none --runs "$RUNS" \
+            --model "$EVALS_MODEL" --judge-model "$EVALS_JUDGE_MODEL" --threshold "$THRESHOLD" \
+            --max-cost-usd 60 --no-publish --keep-temp --report report.html --json results.json
+          code=$?
+          [ -f results.json ] && node evals/summary.mjs results.json "$THRESHOLD" | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+          # Журналы прогонов — в артефакт: без них не видно, почему задача не прошла. Похожее на токены вырезается.
+          mkdir -p traces
+          [ -f results.json ] && jq -r '.cases[] | .name as $n | .arms.with // [] | to_entries[] | "\($n)-\(.key + 1) \(.value.tracePath // "")"' results.json |
+            while read -r name path; do [ -f "$path" ] && sed -E 's/(sk-ant-|ghp_|ghs_|github_pat_|gho_|lin_api_)[A-Za-z0-9_-]+/\1***/g' "$path" > "traces/$name.jsonl"; done
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evals
+          path: |
+            results.json
+            report.html
+            traces/
+          if-no-files-found: ignore
+      - name: Итог в PR
+        if: always() && github.event_name == 'pull_request' && hashFiles('summary.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh pr comment "${{ github.event.pull_request.number }}" --edit-last --create-if-none --body-file summary.md

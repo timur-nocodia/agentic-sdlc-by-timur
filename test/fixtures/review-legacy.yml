@@ -1,0 +1,114 @@
+name: review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: claude-review
+    # PR из форков секрета не получают; черновики не ревьюим.
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    # По умолчанию ubuntu-latest. Свой раннер — переменная репозитория RUNS_ON.
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+{{INSTALL_STEPS}}
+      - name: Запомнить голову ветки
+        run: echo "BEFORE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          {{CLAUDE_AUTH_INPUT}}
+          # Свой токен вместо приложения Claude: пуши ревьюера не запускают review.yml повторно (нет петли),
+          # а CI после них запускает шаг ниже.
+          github_token: ${{ github.token }}
+          # Разрешает ревью PR, открытых автоматическими ботами и агентами.
+          allowed_bots: "*"
+          prompt: |
+            Ты — агент-ревьюер. Репозиторий ${{ github.repository }}, PR №${{ github.event.pull_request.number }},
+            ветка `${{ github.event.pull_request.head.ref }}` (она уже извлечена), база `origin/${{ github.event.pull_request.base.ref }}`.
+            Контекста автора у тебя нет и не нужен: работай по диффу и файлам репозитория.
+
+            1. Прочитай `CODING_STANDARDS.md`, `AGENTS.md`, дифф (`git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`)
+               и изменение OpenSpec, к которому относится PR (где его искать — `docs/agents/issue-tracker.md`).
+            2. Проведи ревью по навыку `.agents/skills/code-review/SKILL.md`: фиксированная точка —
+               `origin/${{ github.event.pull_request.base.ref }}`, стандарты — `CODING_STANDARDS.md`.
+            3. **Исправь сам** всё, что можешь исправить уверенно, не меняя договорённое поведение:
+               нарушения `CODING_STANDARDS.md` (тесты-тавтологии, тесты, читающие исходник, лишние заглушки,
+               `any`), недостающий тест на сценарий из спеки, расхождение кода со спекой в пользу спеки.
+               - Не трогай приёмочные тесты (файлы с `acceptance` в имени — их меняет только автор тестов),
+                 `openspec/specs/`, `openspec/changes/archive/`, `.github/`, `AGENTS.md`,
+                 `CODING_STANDARDS.md`, `.agents/skills/`, манифесты зависимостей и lock-файлы.
+               - После правок прогони {{REVIEW_CHECKS}}.
+                 Не прошло — откати свою правку и вынеси вопрос в комментарий.
+               - Каждое исправление — отдельный коммит «Ревью: <что исправлено>», затем `git push origin HEAD`.
+                 Без `--force`, без rebase.
+            4. **Комментарий** в PR пиши, если есть вопрос, который ты не можешь решить сам
+               (спека противоречит карточке, нужен выбор продукта, исправление меняет договорённое поведение).
+               Любое нарушение правил `openspec/config.yaml` или `CODING_STANDARDS.md`, которое ты не исправил
+               сам, — обязательно в комментарий, молча не оставляй.
+               Один комментарий (`gh pr comment`), вопросы пронумерованы, у каждого — варианты ответа.
+               Если опасность слияния отмечена ниже, чем есть на деле (например, «обратимо» при миграции данных),
+               отметь более опасный вариант сам и напиши об этом в пункте 5.
+            5. **Последний шаг.** Допиши в описание PR, в конец раздела «## Как проверено», строку
+               `**Ревьюер исправил:** …` — список коммитов «Ревью: …» или «ничего». Остальные разделы не меняй.
+               Делай так: прочитай описание командой `gh pr view ${{ github.event.pull_request.number }} --json body -q .body`
+               (без перенаправления в файл), запиши новое описание целиком инструментом Write в `/tmp/body.md`,
+               затем `gh pr edit ${{ github.event.pull_request.number }} --body-file /tmp/body.md`.
+
+            Как работать с инструментами: файлы читай инструментами Read, Glob и Grep, а не `cat` и `cd`.
+            Одна команда Bash — одно действие: без `cd …;`, `&&`, `|` и перенаправлений `>`, иначе её не пропустят.
+            Пиши по-русски.
+          claude_args: |
+            --model ${{ vars.REVIEW_MODEL || 'claude-opus-5-5' }}
+            --effort medium
+            --max-turns 60
+            --allowedTools "Read,Write,Edit,Glob,Grep,Task,Skill,TodoWrite,Bash(git:*),Bash(gh pr:*),Bash(npm run:*),Bash(pnpm:*),Bash(yarn:*),Bash(npx:*),Bash(bun:*),Bash(bunx:*),Bash(python -m:*),Bash(pytest:*),Bash(ruff:*),Bash(go:*),Bash(cargo:*),Bash(cat:*),Bash(ls:*),mcp__github_inline_comment__create_inline_comment"
+            --disallowedTools "Bash(git push --force:*),Bash(git push -f:*),Bash(git push --force-with-lease:*),Bash(git rebase:*),Bash(git reset --hard:*),Bash(git checkout main:*),Bash(gh pr merge:*),Bash(gh pr close:*)"
+      # Журнал сессии ревьюера — для разбора отказов и для еженедельного ретро.
+      - name: Сохранить журнал ревьюера
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-session
+          path: ${{ runner.temp }}/claude-execution-output.json
+          retention-days: 30
+          if-no-files-found: ignore
+      # Только если ревью не отменено и все новые коммиты — ревьюера. Иначе это пуш автора:
+      # его проверки запустились сами, а перезапуск отменил бы их (concurrency).
+      - name: Перезапустить проверки после пушей ревьюера
+        if: ${{ !cancelled() }}
+        run: |
+          git fetch -q origin "$HEAD_REF"
+          after="$(git rev-parse FETCH_HEAD)"
+          if [ "$after" = "$BEFORE" ]; then
+            echo "Ревьюер ничего не пушил."
+            exit 0
+          fi
+          others="$(git log --format='%an' "$BEFORE..$after" | grep -v -x -e 'claude\[bot\]' -e 'github-actions\[bot\]' || true)"
+          if [ -n "$others" ]; then
+            echo "Среди новых коммитов есть не ревьюера ($others) — их проверки запущены пушем, не трогаю."
+            exit 0
+          fi
+          gh workflow run ci.yml --ref "$HEAD_REF" -f pr="$PR"
+          gh workflow run mutation.yml --ref "$HEAD_REF" -f pr="$PR" || true
+          echo "Ревьюер запушил $after — проверки запущены заново."

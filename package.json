@@ -1,0 +1,45 @@
+{
+  "name": "agentic-sdlc",
+  "version": "1.0.0",
+  "description": "Универсальный конвейер агентской разработки (Agentic SDLC): OpenSpec, TDD и приёмочные гейты, мутационный и состязательный контроль, AI-ревьюер и ретро в CI",
+  "type": "module",
+  "bin": {
+    "agentic-sdlc": "bin/cli.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "template",
+    "packs",
+    "runtime",
+    "skills.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "keywords": [
+    "agentic-sdlc",
+    "sdlc",
+    "claude-code",
+    "openspec",
+    "spec-driven-development",
+    "tdd",
+    "mutation-testing",
+    "ai-agents",
+    "ci-cd"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/timur-nocodia/agentic-sdlc-by-timur.git"
+  },
+  "bugs": {
+    "url": "https://github.com/timur-nocodia/agentic-sdlc-by-timur/issues"
+  },
+  "homepage": "https://github.com/timur-nocodia/agentic-sdlc-by-timur#readme",
+  "license": "MIT"
+}

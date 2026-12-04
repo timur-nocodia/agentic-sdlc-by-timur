@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: triage-howto-draft
+description: "Тикет-вопрос — support-triage: класс user_case и черновик ответа с порогом 5000."
+tags: [support]
+context:
+  scaffold_script: fixture.sh

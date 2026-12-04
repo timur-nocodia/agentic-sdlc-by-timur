@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: code-step-transfer
+description: Код по утверждённой спеке — test-author переносит тесты из acceptance.md как есть и раньше кода, implementer закрывает tasks.md, приёмка test-auditor.
+tags: [smoke, feature]
+context:
+  scaffold_script: fixture.sh
