@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agentic-sdlc init — подготовить репозиторий к конвейеру агентской разработки (Agentic SDLC).
+// agentic-sdlc — CLI универсального конвейера агентской разработки (Agentic SDLC).
 // Запуск в корне репозитория: npx github:timur-nocodia/agentic-sdlc-by-timur init
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,8 +8,10 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import { OPENSPEC, REVIEW_VERDICT_STEPS, acceptanceRunner, ciYaml, claudeAuthInput, commandsTable, detectStack, installStepsYaml } from "../lib/detect.mjs";
+import { formatDoctorReport, runDoctor } from "../lib/doctor.mjs";
 import { installHome } from "../lib/home.mjs";
 import { installPacks, stackPacks, stackSkillsSection } from "../lib/packs.mjs";
+import { DEFAULT_PRESET, PRESETS, getPreset, templateSkipList, writeConfig } from "../lib/presets.mjs";
 import { conflicts, render, writeTemplate } from "../lib/render.mjs";
 import { fetchSkills, loadManifest, manifestSkills, sourcesMd } from "../lib/skills.mjs";
 import { applyUpdate } from "../lib/update.mjs";
@@ -31,9 +33,11 @@ const HELP = `agentic-sdlc ${VERSION}
 
   init     подготовить текущий репозиторий к агентскому SDLC-конвейеру
   update   обновить пакет исполнителя в уже подключённом репозитории (ветка / PR)
+  doctor   проверить здоровье конвейера, хуков, навыков, CI и настроек репозитория
   home     поставить пакет в домашнюю папку (~/.claude): Claude Code готов в любом проекте
 
 Ключи init:
+  --preset <уровень>    сложность конвейера: lite, standard (по умолчанию), strict
   --tracker <тип>       трекер задач: github (по умолчанию), linear, jira, custom, none
   --prefix <KEY>        префикс задачи для PR: "#" для GitHub Issues, "PROJ" для Linear/Jira, "NONE" — без префикса
   --project <имя>       название проекта (по умолчанию — имя репозитория)
@@ -45,13 +49,18 @@ const HELP = `agentic-sdlc ${VERSION}
   --local               только файлы и коммит: без пуша и настроек GitHub (работает даже без gh)
   --force               перезаписать AGENTS.md, CLAUDE.md и прочие файлы конвейера, если они уже есть
 
+Ключи update:
+  --task <ID>           номер задачи для названия PR (например, PROJ-123 или #42; без него — только коммит в ветке)
+  --preset <уровень>    переключить пресет репозитория (lite / standard / strict)
+
+Ключи doctor:
+  --local               не проверять удалённые настройки GitHub (переменные, секреты, rulesets)
+  --json                вывести отчёт в формате JSON
+
 Ключи home:
   --hook                хук-охранник во всех проектах пользователя (без него — только в подключённых репозиториях)
   --models              уровни рассуждений по моделям: Opus 5.5 — medium, Sonnet 5.5 — high
   --pipeline            режим автономного конвейера: ведущий не пишет код сам, команды — в песочнице (для ВМ агентов)
-
-Ключи update:
-  --task <ID>           номер задачи для названия PR (например, PROJ-123 или #42; без него — только коммит в ветке)
 
 Сторонние навыки берутся свежими из их репозиториев (skills.json) при каждом init, update и home.`;
 
@@ -69,7 +78,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith("--")) out._.push(a);
-    else if (["yes", "local", "force", "help", "dry-run", "hook", "models", "pipeline"].includes(a.slice(2))) out[a.slice(2)] = true;
+    else if (["yes", "local", "force", "help", "dry-run", "hook", "models", "pipeline", "json"].includes(a.slice(2))) out[a.slice(2)] = true;
     else out[a.slice(2)] = argv[++i];
   }
   return out;
@@ -81,6 +90,16 @@ async function ask(rl, question, fallback) {
   return answer || fallback;
 }
 
+function ensureSkillsSymlink(repoDir) {
+  // Одна папка навыков на оба агента: .claude/skills — ссылка на .agents/skills.
+  const claudeSkills = join(repoDir, ".claude", "skills");
+  if (existsSync(claudeSkills) && !lstatSync(claudeSkills).isSymbolicLink()) rmSync(claudeSkills, { recursive: true, force: true });
+  if (!lstatSync(claudeSkills, { throwIfNoEntry: false })) {
+    mkdirSync(join(repoDir, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", claudeSkills);
+  }
+}
+
 function openspecInit(repoDir) {
   const xdg = mkdtempSync(join(tmpdir(), "sdlc-openspec-"));
   const env = { ...process.env, XDG_CONFIG_HOME: xdg, OPENSPEC_TELEMETRY: "0" };
@@ -89,13 +108,7 @@ function openspecInit(repoDir) {
   run("config", "set", "workflows", JSON.stringify(OPENSPEC_WORKFLOWS));
   run("init", "--tools", "claude,codex", "--language", "Russian", "--no-animation", "--no-copilot-cloud", ".");
   rmSync(xdg, { recursive: true, force: true });
-  // Одна папка навыков на оба агента: .claude/skills — ссылка на .agents/skills.
-  const claudeSkills = join(repoDir, ".claude", "skills");
-  if (existsSync(claudeSkills) && !lstatSync(claudeSkills).isSymbolicLink()) rmSync(claudeSkills, { recursive: true, force: true });
-  if (!existsSync(claudeSkills)) {
-    mkdirSync(join(repoDir, ".claude"), { recursive: true });
-    symlinkSync("../.agents/skills", claudeSkills);
-  }
+  ensureSkillsSymlink(repoDir);
 }
 
 function reportSkills({ installed, failed }) {
@@ -170,6 +183,10 @@ async function init(args) {
   if (!args.local && info.viewerPermission !== "ADMIN") die(`нужны права администратора ${info.nameWithOwner} (сейчас: ${info.viewerPermission}).`);
 
   const rl = args.yes ? null : createInterface({ input: process.stdin, output: process.stdout });
+  const presetName = String(args.preset ?? (await ask(rl, "Пресет конвейера (lite / standard / strict)", DEFAULT_PRESET))).toLowerCase();
+  const preset = getPreset(presetName);
+  if (!preset) die(`неизвестный пресет «${presetName}». Доступно: ${Object.keys(PRESETS).join(", ")}`);
+
   const trackerKey = String(args.tracker ?? (await ask(rl, "Трекер задач (github / linear / jira / custom / none)", "github"))).toLowerCase();
   const tracker = TRACKERS[trackerKey];
   if (!tracker) die(`неизвестный трекер «${trackerKey}». Доступно: ${Object.keys(TRACKERS).join(", ")}`);
@@ -193,7 +210,8 @@ async function init(args) {
   if (!description) die("нужно описание проекта одной фразой (--description).");
 
   const stack = detectStack(repoDir);
-  const busy = conflicts(TEMPLATE, repoDir);
+  const skip = templateSkipList(preset, stack);
+  const busy = conflicts(TEMPLATE, repoDir, { skip });
   if (busy.length > 0 && !args.force) die(`уже есть: ${busy.join(", ")}. Перезаписать — --force.`);
 
   const runnerNote = args.runner ? `Раннер CI: ${args.runner}` : "Раннер CI: ubuntu-latest (переопределяется переменной RUNS_ON)";
@@ -201,15 +219,20 @@ async function init(args) {
   console.log(`
 Репозиторий: ${info.nameWithOwner} (ветка ${info.defaultBranchRef.name})
 Владелец проекта: @${login}
+Пресет: ${preset.name} — ${preset.about}
 Трекер: ${tracker.name} (проект «${project}», префикс PR: ${prefix === "NONE" ? "не требуется" : prefix})
 Авторизация Claude в CI: ${auth === "api-key" ? "ANTHROPIC_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN"}
 ${runnerNote}
-Стек: ${stack.name}; проверки CI: ${stack.checks.map((c) => c.run).join(", ") || "только оформление PR и спеки — впиши команды в AGENTS.md"}
+Стек: ${stack.name}; проверки CI: ${stack.checks.map((c) => c.run).join(", ") || "только оформление PR" + (preset.openspec ? " и спеки" : "") + " — впиши команды в AGENTS.md"}
 ${args.local ? "Режим --local: только файлы и коммит." : `Будет: коммит в ветку по умолчанию, настройка переменных и защиты ветки${botNote}.`}`);
   if (rl && !/^(y|yes|д|да)$/i.test(await ask(rl, "Продолжить? (да/нет)", "нет"))) die("отменено.");
 
-  console.log("→ OpenSpec");
-  openspecInit(repoDir);
+  if (preset.openspec) {
+    console.log("→ OpenSpec");
+    openspecInit(repoDir);
+  } else {
+    ensureSkillsSymlink(repoDir);
+  }
 
   console.log("→ правила, навыки, проверки");
   const vars = {
@@ -232,9 +255,8 @@ ${args.local ? "Режим --local: только файлы и коммит." : 
     ACCEPTANCE_RUNNER: acceptanceRunner(stack),
     REVIEW_VERDICT_STEPS,
     CLAUDE_AUTH_INPUT: claudeAuthInput(auth),
+    MUTATION_MIN: String(preset.mutationMin),
   };
-  // Состязательный тестировщик и мутационный гейт — только если у стека есть команда прогона отдельных файлов тестов.
-  const skip = ["ruleset-main.json", ...(stack.acceptanceCmd ? [] : [".github/workflows/adversarial.yml", ".github/workflows/mutation.yml"])];
   writeTemplate(TEMPLATE, repoDir, vars, { skip });
   const skillsDir = join(repoDir, ".agents", "skills");
   const packs = stackPacks(stack);
@@ -245,11 +267,19 @@ ${args.local ? "Режим --local: только файлы и коммит." : 
   const fetched = fetchSkills(manifest, manifestSkills(manifest, packs.map((p) => p.name)), skillsDir);
   writeFileSync(join(skillsDir, "SOURCES.md"), sourcesMd({ own: ["anti-slop", "card", "sdlc-flow", "support-triage", ...packSkills.map((s) => s.skill)], ...fetched, version: VERSION }));
   reportSkills(fetched);
-  writeFileSync(join(repoDir, ".github", "workflows", "ci.yml"), ciYaml(stack));
+  writeFileSync(join(repoDir, ".github", "workflows", "ci.yml"), ciYaml(stack, { preset }));
   writeFileSync(join(repoDir, ".github", "CODEOWNERS"), `* @${login}\n`);
+  writeConfig(repoDir, {
+    version: VERSION,
+    preset: preset.name,
+    tracker: trackerKey,
+    prefix,
+    auth,
+    stack: stack.kind ?? "unknown",
+  });
 
   sh("git", ["add", "-A"]);
-  sh("git", ["commit", "-q", "-m", `Подключение к конвейеру Agentic SDLC (agentic-sdlc ${VERSION})`]);
+  sh("git", ["commit", "-q", "-m", `Подключение к конвейеру Agentic SDLC (agentic-sdlc ${VERSION}, пресет ${preset.name})`]);
   console.log("✓ коммит готов");
   if (args.local) {
     rl?.close();
@@ -273,7 +303,7 @@ ${args.local ? "Режим --local: только файлы и коммит." : 
       sh("gh", ["secret", "set", "ANTHROPIC_API_KEY"], { input: apiKey });
       console.log("✓ секрет ANTHROPIC_API_KEY задан из окружения");
     } else {
-      console.log("• задай секрет репозитория или организации ANTHROPIC_API_KEY для AI-ревьюера и состязательного тестировщика");
+      console.log("• задай секрет репозитория или организации ANTHROPIC_API_KEY для AI-ревьюера");
     }
   } else {
     const token = process.env.CLAUDE_CODE_OAUTH_TOKEN ?? "";
@@ -296,8 +326,8 @@ ${args.local ? "Режим --local: только файлы и коммит." : 
   rl?.close();
 
   console.log(`
-Готово! Конвейер Agentic SDLC настроен для ${info.nameWithOwner}.
-Проверь секрет Claude в GitHub Actions Settings и открывай первый PR через OpenSpec + sdlc-flow.`);
+Готово! Конвейер Agentic SDLC (пресет ${preset.name}) настроен для ${info.nameWithOwner}.
+Проверь состояние в любой момент командой: npx github:timur-nocodia/agentic-sdlc-by-timur doctor`);
 }
 
 async function update(args) {
@@ -310,17 +340,20 @@ async function update(args) {
   }
   if (top !== repoDir) die(`запусти в корне репозитория: ${top}`);
   if (sh("git", ["status", "--porcelain"])) die("в репозитории есть незакоммиченные изменения — закоммить или спрячь их.");
-  if (!existsSync(join(repoDir, "openspec")) || !existsSync(join(repoDir, "AGENTS.md"))) {
-    die("репозиторий не подключён к конвейеру (нет openspec/ или AGENTS.md) — сначала init.");
+  if (!existsSync(join(repoDir, "AGENTS.md"))) {
+    die("репозиторий не подключён к конвейеру (нет AGENTS.md) — сначала init.");
   }
   if (args.task && !/^(?:#\d+|[A-Z][A-Z0-9]*-\d+)$/.test(args.task)) {
     die(`неверный номер задачи: «${args.task}» (нужно KEY-123 или #123)`);
+  }
+  if (args.preset && !getPreset(args.preset)) {
+    die(`неизвестный пресет «${args.preset}». Доступно: ${Object.keys(PRESETS).join(", ")}`);
   }
 
   const branch = `agentic-sdlc/${VERSION}`;
   const base = sh("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
   sh("git", ["checkout", "-q", "-b", branch]);
-  reportSkills({ installed: [], failed: applyUpdate(TEMPLATE, repoDir, VERSION, KIT).failed });
+  reportSkills({ installed: [], failed: applyUpdate(TEMPLATE, repoDir, VERSION, KIT, { preset: args.preset }).failed });
   sh("git", ["add", "-A"]);
   const changed = sh("git", ["diff", "--cached", "--name-only"]);
   if (!changed) {
@@ -343,6 +376,13 @@ async function update(args) {
   console.log(`✓ PR: ${url}`);
 }
 
+function doctor(args) {
+  const report = runDoctor({ repoDir: process.cwd(), kitDir: KIT, version: VERSION, checkRemote: !args.local });
+  if (args.json) console.log(JSON.stringify(report, null, 2));
+  else console.log(formatDoctorReport(report));
+  process.exit(report.ok ? 0 : 1);
+}
+
 function home(args) {
   const result = installHome({ kitDir: KIT, home: homedir(), version: VERSION, hook: !!args.hook, models: !!args.models, pipeline: !!args.pipeline });
   console.log(`✓ ~/.claude: свои навыки (${result.own.length}), субагенты test-author, implementer, test-auditor${args.hook ? ", хук" : ""}${args.models ? ", уровни рассуждений" : ""}${args.pipeline ? ", режим конвейера" : ""} — пакет ${VERSION}`);
@@ -350,11 +390,12 @@ function home(args) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const COMMANDS = ["init", "update", "home"];
+const COMMANDS = ["init", "update", "doctor", "home"];
 if (args.help || !COMMANDS.includes(args._[0])) {
   console.log(HELP);
   process.exit(args._[0] && !COMMANDS.includes(args._[0]) ? 1 : 0);
 }
 if (args._[0] === "update") await update(args);
+else if (args._[0] === "doctor") doctor(args);
 else if (args._[0] === "home") home(args);
 else await init(args);

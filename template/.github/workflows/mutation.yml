@@ -30,7 +30,7 @@ jobs:
       PR: ${{ github.event.pull_request.number || inputs.pr }}
       ACCEPTANCE_CMD: {{ACCEPTANCE_CMD}}
       # Порог доли замеченных поломок, %. Переменная репозитория MUTATION_MIN меняет его без правки файла.
-      MUTATION_MIN: ${{ vars.MUTATION_MIN || '60' }}
+      MUTATION_MIN: ${{ vars.MUTATION_MIN || '{{MUTATION_MIN}}' }}
     steps:
       - uses: actions/checkout@v4
         with:

@@ -86,6 +86,7 @@ jobs:
             --model ${{ vars.ADVERSARIAL_MODEL || 'claude-sonnet-5-5' }}
             --effort high
             --max-turns 60
+            --max-cost-usd ${{ vars.ADVERSARIAL_MAX_COST_USD || '5' }}
             --allowedTools "Read,Glob,Grep,Write(adversarial-tests/**),Edit(adversarial-tests/**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr view:*),Bash(ls:*),Bash(cat:*),Bash({{ACCEPTANCE_RUNNER}}:*)"
             --disallowedTools "Bash(git push:*),Bash(git commit:*),Bash(gh pr merge:*),Bash(gh pr close:*)"
       - name: Отчёт в PR и вердикт

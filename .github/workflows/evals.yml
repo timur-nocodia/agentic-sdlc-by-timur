@@ -93,7 +93,7 @@ jobs:
           claude plugin eval .eval-plugin --case "$CASE" \
             --trust-plugin --scaffold --allow-tools Bash Write Edit --ablation none --runs "$RUNS" \
             --model "$EVALS_MODEL" --judge-model "$EVALS_JUDGE_MODEL" --threshold "$THRESHOLD" \
-            --max-cost-usd 60 --no-publish --keep-temp --report report.html --json results.json
+            --max-cost-usd "${{ vars.EVALS_MAX_COST_USD || '60' }}" --no-publish --keep-temp --report report.html --json results.json
           code=$?
           [ -f results.json ] && node evals/summary.mjs results.json "$THRESHOLD" | tee summary.md >> "$GITHUB_STEP_SUMMARY"
           # Журналы прогонов — в артефакт: без них не видно, почему задача не прошла. Похожее на токены вырезается.

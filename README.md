@@ -29,10 +29,20 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init
 Для локальной установки без обращений к GitHub API (не нужен `gh` и права админа):
 
 ```bash
-npx github:timur-nocodia/agentic-sdlc-by-timur init --local --tracker github --description "Описание проекта" --yes
+npx github:timur-nocodia/agentic-sdlc-by-timur init --local --preset lite --tracker github --description "Описание проекта" --yes
 ```
 
-Мастер спросит трекер задач (`github`, `linear`, `jira`, `custom`, `none`), префикс задач и описание проекта одной фразой, покажет план и после подтверждения настроит:
+### Пресеты сложности (`--preset`)
+
+| Пресет | Что ставится | Когда выбирать |
+|---|---|---|
+| **`lite`** | `AGENTS.md`, `CODING_STANDARDS.md`, `REVIEW.md`, навыки, субагенты, `guard.mjs`, `ci.yml`, `review.yml`, `check-pr.mjs` | Пет-проекты, быстрый старт без OpenSpec и мутационного гейта |
+| **`standard`** *(по умолчанию)* | Всё из `lite` + **OpenSpec**, приёмочные гейты (`check-acceptance.mjs`, Red→Green), `mutation.yml` (порог 60%), `retro.yml` | Основной режим для продуктовых команд и репозиториев |
+| **`strict`** | Всё из `standard` + состязательный тестировщик (`adversarial.yml`) и строгий `MUTATION_MIN=75%` | Критичные сервисы, высокая степень автономии агентов |
+
+Выбранный пресет, версия пакета и параметры трекера сохраняются в `.agentic-sdlc.json` в корне проекта — их используют `update` и `doctor`.
+
+Мастер спросит пресет (`lite`, `standard`, `strict`), трекер задач (`github`, `linear`, `jira`, `custom`, `none`), префикс задач и описание проекта одной фразой, покажет план и после подтверждения настроит:
 
 1. **OpenSpec** (`openspec init` для Claude и Codex) и `openspec/config.yaml` с правилами оформления спецификаций.
 2. **Правила и навыки для агентов:** `AGENTS.md` (с автодетектом команд вашего стека), `CLAUDE.md`, `CODING_STANDARDS.md`, `REVIEW.md`, навыки в `.agents/skills/` (`.claude/skills` — симлинк) и шаблон PR.
@@ -105,10 +115,15 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init --local --tracker github --d
 | `ISSUE_PREFIX` | `#` (для GitHub Issues) | Префикс задачи в заголовке PR: `#` (`[#123] …`), латинский ключ (`[PROJ-123] …`) или `NONE` (без проверки префикса) |
 | `RUNS_ON` | `ubuntu-latest` | Раннер GitHub Actions для `ci`, `review`, `adversarial`, `mutation`, `retro` |
 | `EVALS_RUNS_ON` | `ubuntu-latest` | Раннер с поддержкой `bubblewrap` для `evals.yml` |
-| `MUTATION_MIN` | `60` | Минимальный процент убитых мутантов (%) для `mutation-gate` |
+| `MUTATION_MIN` | `60` (`75` в `strict`) | Минимальный процент убитых мутантов (%) для `mutation-gate` |
 | `REVIEW_MODEL` | `claude-opus-5-5` | Модель AI-ревьюера (`review.yml`) |
+| `REVIEW_MAX_COST_USD` | `5` | Лимит стоимости одного запуска AI-ревьюера ($) |
+| `REVIEW_MAX_ROUNDS` | `5` | Circuit breaker: макс. число авто-раундов ревью на ветку PR до эскалации владельцу |
 | `ADVERSARIAL_MODEL` | `claude-sonnet-5-5` | Модель состязательного тестировщика (`adversarial.yml`) |
+| `ADVERSARIAL_MAX_COST_USD` | `5` | Лимит стоимости одного запуска `adversarial.yml` ($) |
 | `RETRO_MODEL` | `claude-opus-5-5` | Модель еженедельного ретро (`retro.yml`) |
+| `RETRO_MAX_COST_USD` | `3` | Лимит стоимости запуска `retro.yml` ($) |
+| `EVALS_MAX_COST_USD` | `60` | Лимит стоимости прогона `evals.yml` ($) |
 
 ---
 
@@ -122,6 +137,7 @@ npx github:timur-nocodia/agentic-sdlc-by-timur init [ключи]
 
 | Ключ | Описание |
 |---|---|
+| `--preset <уровень>` | `lite`, `standard` (по умолчанию), `strict` |
 | `--tracker <тип>` | `github` (по умолчанию), `linear`, `jira`, `custom`, `none` |
 | `--prefix <KEY>` | Префикс задач (`#`, `PROJ`, `NONE`) |
 | `--project <имя>` | Имя проекта (по умолчанию — имя репозитория) |
@@ -141,9 +157,17 @@ npx github:timur-nocodia/agentic-sdlc-by-timur update --task '#42'
 npx github:timur-nocodia/agentic-sdlc-by-timur update --task PROJ-123
 ```
 
-Создаёт ветку `agentic-sdlc/<версия>`, обновляет навыки, субагентов, хук и скрипты проверок (не трогая ваши `ci.yml`, `CODING_STANDARDS.md`, `REVIEW.md`, `openspec/config.yaml` и `CODEOWNERS`) и открывает PR. Без `--task` делает только локальный коммит в ветке.
+Создаёт ветку `agentic-sdlc/<версия>`, обновляет навыки, субагентов, хук и скрипты проверок с учётом пресета из `.agentic-sdlc.json` (можно переключить через `--preset lite|standard|strict`, не трогая ваши `ci.yml`, `CODING_STANDARDS.md`, `REVIEW.md`, `openspec/config.yaml` и `CODEOWNERS`) и открывает PR. Без `--task` делает только локальный коммит в ветке.
 
-### 3. Установить глобально в `~/.claude` (`home`)
+### 3. Проверить здоровье конвейера (`doctor`)
+
+```bash
+npx github:timur-nocodia/agentic-sdlc-by-timur doctor [--local] [--json]
+```
+
+Проверяет 12 параметров: состояние git, `.agentic-sdlc.json`, базовые файлы, симлинк `.claude/skills`, наличие базовых и стековых навыков (и отсутствие retired), субагентов, живой smoke-тест хука `guard.mjs`, OpenSpec и CI-workflows по пресету, отсутствие неразрешённых плейсхолдеров `{{…}}`, наличие `--max-cost-usd` и circuit breaker в `review.yml`, а также (без `--local`) переменные, секреты и rulesets в GitHub.
+
+### 4. Установить глобально в `~/.claude` (`home`)
 
 Чтобы навыки и субагенты работали в любой папке на ноутбуке или сервере:
 

@@ -3,6 +3,11 @@ name: review
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Номер PR (ручной перезапуск обходит circuit breaker)
+        required: true
 
 permissions:
   contents: write
@@ -11,26 +16,81 @@ permissions:
   actions: write
 
 concurrency:
-  group: review-${{ github.event.pull_request.number }}
+  group: review-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
+  # Circuit breaker: защита от бесконечного пинг-понга авто-правок и перерасхода токенов.
+  breaker:
+    name: review-breaker
+    if: ${{ github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    outputs:
+      allowed: ${{ steps.check.outputs.allowed }}
+      pr: ${{ steps.check.outputs.pr }}
+      head_ref: ${{ steps.check.outputs.head_ref }}
+      base_ref: ${{ steps.check.outputs.base_ref }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      REVIEW_MAX_ROUNDS: ${{ vars.REVIEW_MAX_ROUNDS || '5' }}
+    steps:
+      - name: Лимит раундов авто-ревью
+        id: check
+        run: |
+          head_ref="$HEAD_REF"
+          base_ref="$BASE_REF"
+          if [ -z "$head_ref" ] || [ -z "$base_ref" ]; then
+            head_ref="$(gh pr view "$PR" --json headRefName -q .headRefName)"
+            base_ref="$(gh pr view "$PR" --json baseRefName -q .baseRefName)"
+          fi
+          echo "pr=$PR" >> "$GITHUB_OUTPUT"
+          echo "head_ref=$head_ref" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$base_ref" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          rounds="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/review.yml/runs?branch=$head_ref&per_page=100" \
+            -q '[.workflow_runs[] | select(.status == "completed")] | length' 2>/dev/null || echo 0)"
+          echo "Завершённых раундов ревью для ветки $head_ref: $rounds (лимит: $REVIEW_MAX_ROUNDS)"
+          if [ "$rounds" -ge "$REVIEW_MAX_ROUNDS" ]; then
+            {
+              echo "<!-- review-circuit-breaker -->"
+              echo "## Авто-ревью остановлено (Circuit Breaker)"
+              echo
+              echo "Достигнут лимит раундов авто-ревью для ветки \`$head_ref\`: **$rounds / $REVIEW_MAX_ROUNDS**."
+              echo "Дальнейшее ревью требует участия владельца (или ручного запуска \`review.yml\` через Actions → Run workflow)."
+              echo "Лимит настраивается переменной репозитория \`REVIEW_MAX_ROUNDS\`."
+            } > "$RUNNER_TEMP/breaker.md"
+            id="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate -q '.[] | select(.body | startswith("<!-- review-circuit-breaker -->")) | .id' | head -1)"
+            if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$RUNNER_TEMP/breaker.md" > /dev/null
+            else gh pr comment "$PR" --body-file "$RUNNER_TEMP/breaker.md"; fi
+            echo "::warning::Circuit breaker: достигнут лимит $REVIEW_MAX_ROUNDS раундов ревью — эскалация владельцу."
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "allowed=true" >> "$GITHUB_OUTPUT"
+
   review:
     name: claude-review
-    # PR из форков секрета не получают; черновики не ревьюим.
-    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: breaker
+    if: needs.breaker.outputs.allowed == 'true'
     # По умолчанию ubuntu-latest. Свой раннер — переменная репозитория RUNS_ON.
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
-      PR: ${{ github.event.pull_request.number }}
-      HEAD_REF: ${{ github.event.pull_request.head.ref }}
-      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      PR: ${{ needs.breaker.outputs.pr }}
+      HEAD_REF: ${{ needs.breaker.outputs.head_ref }}
+      BASE_REF: ${{ needs.breaker.outputs.base_ref }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.ref }}
+          ref: ${{ needs.breaker.outputs.head_ref }}
           fetch-depth: 0
 {{INSTALL_STEPS}}
       - name: Запомнить голову ветки
@@ -46,15 +106,15 @@ jobs:
           # Разрешает ревью PR, открытых автоматическими ботами и агентами.
           allowed_bots: "*"
           prompt: |
-            Ты — агент-ревьюер. Репозиторий ${{ github.repository }}, PR №${{ github.event.pull_request.number }},
-            ветка `${{ github.event.pull_request.head.ref }}` (она уже извлечена), база `origin/${{ github.event.pull_request.base.ref }}`.
+            Ты — агент-ревьюер. Репозиторий ${{ github.repository }}, PR №${{ needs.breaker.outputs.pr }},
+            ветка `${{ needs.breaker.outputs.head_ref }}` (она уже извлечена), база `origin/${{ needs.breaker.outputs.base_ref }}`.
             Контекста автора у тебя нет и не нужен: работай по диффу и файлам репозитория.
 
-            1. Прочитай `REVIEW.md` (как ревьюить этот репозиторий), `CODING_STANDARDS.md`, `AGENTS.md`, дифф (`git diff origin/${{ github.event.pull_request.base.ref }}...HEAD`)
+            1. Прочитай `REVIEW.md` (как ревьюить этот репозиторий), `CODING_STANDARDS.md`, `AGENTS.md`, дифф (`git diff origin/${{ needs.breaker.outputs.base_ref }}...HEAD`)
                и изменение OpenSpec, к которому относится PR (где его искать — `docs/agents/issue-tracker.md`).
             2. Проведи ревью по `REVIEW.md`: три прохода (ошибки, безопасность, соответствие), важность замечаний.
                Приёмы — навык `.agents/skills/code-review/SKILL.md`: фиксированная точка —
-               `origin/${{ github.event.pull_request.base.ref }}`, стандарты — `CODING_STANDARDS.md`.
+               `origin/${{ needs.breaker.outputs.base_ref }}`, стандарты — `CODING_STANDARDS.md`.
             3. **Исправь сам** всё, что можешь исправить уверенно, не меняя договорённое поведение:
                нарушения `CODING_STANDARDS.md` (тесты-тавтологии, тесты, читающие исходник, лишние заглушки,
                `any`), недостающий тест на сценарий из спеки, расхождение кода со спекой в пользу спеки.
@@ -74,9 +134,9 @@ jobs:
                отметь более опасный вариант сам и напиши об этом в пункте 5.
             5. **Последний шаг.** Допиши в описание PR, в конец раздела «## Как проверено», строку
                `**Ревьюер исправил:** …` — список коммитов «Ревью: …» или «ничего». Остальные разделы не меняй.
-               Делай так: прочитай описание командой `gh pr view ${{ github.event.pull_request.number }} --json body -q .body`
+               Делай так: прочитай описание командой `gh pr view ${{ needs.breaker.outputs.pr }} --json body -q .body`
                (без перенаправления в файл), запиши новое описание целиком инструментом Write в `/tmp/body.md`,
-               затем `gh pr edit ${{ github.event.pull_request.number }} --body-file /tmp/body.md`.
+               затем `gh pr edit ${{ needs.breaker.outputs.pr }} --body-file /tmp/body.md`.
             6. Итог — файл `/tmp/review-findings.json` по разделу «Итог ревью» `REVIEW.md`.
 
             Как работать с инструментами: файлы читай инструментами Read, Glob и Grep, а не `cat` и `cd`.
@@ -86,6 +146,7 @@ jobs:
             --model ${{ vars.REVIEW_MODEL || 'claude-opus-5-5' }}
             --effort medium
             --max-turns 60
+            --max-cost-usd ${{ vars.REVIEW_MAX_COST_USD || '5' }}
             --allowedTools "Read,Write,Edit,Glob,Grep,Task,Skill,TodoWrite,Bash(git:*),Bash(gh pr:*),Bash(npm run:*),Bash(pnpm:*),Bash(yarn:*),Bash(npx:*),Bash(bun:*),Bash(bunx:*),Bash(python -m:*),Bash(pytest:*),Bash(ruff:*),Bash(go:*),Bash(cargo:*),Bash(cat:*),Bash(ls:*),mcp__github_inline_comment__create_inline_comment"
             --disallowedTools "Bash(git push --force:*),Bash(git push -f:*),Bash(git push --force-with-lease:*),Bash(git rebase:*),Bash(git reset --hard:*),Bash(git checkout main:*),Bash(gh pr merge:*),Bash(gh pr close:*)"
       # Журнал сессии ревьюера — для разбора отказов и для еженедельного ретро.

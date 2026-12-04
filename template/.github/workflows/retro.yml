@@ -66,6 +66,7 @@ jobs:
             --model ${{ vars.RETRO_MODEL || 'claude-opus-5-5' }}
             --effort medium
             --max-turns 30
+            --max-cost-usd ${{ vars.RETRO_MAX_COST_USD || '3' }}
             --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git:*),Bash(gh pr create:*)"
       # PR, открытый с github.token, не запускает проверки сам — запускаем, как после пушей ревьюера.
       - name: Проверки PR разбора

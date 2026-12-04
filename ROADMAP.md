@@ -30,13 +30,13 @@
    - *Сейчас:* `skills.json` клонирует сторонние репозитории на последнем коммите ветки (`HEAD`). Хотя код из них не запускается, скомпрометированный upstream-репозиторий может незаметно внедрить **prompt injection** в `SKILL.md` при `init` / `update` / `home`.
    - *Улучшение:* поддержать опциональный lock-файл (`skills.lock.json` с точными commit SHA + SHA-256 хешами) и флаг `--frozen-skills` (по умолчанию в CI / production VM), а обновление делать отдельной командой `agentic-sdlc skills-upgrade` с диффом.
 
-2. **Контроль бюджета токенов, циклов и Circuit Breakers**
-   - *Сейчас:* в CI задан `--max-turns`, но нет единого лимита стоимости (`--max-cost-usd`) для `review.yml`, `adversarial.yml` и `retro.yml`, а также нет защиты от «пинг-понга» (агент пушит → ревьюер правит → агент правит → бесконечный цикл коммитов и расходов).
-   - *Улучшение:* добавить `vars.REVIEW_MAX_COST_USD` / `vars.ADVERSARIAL_MAX_COST_USD`, счётчик итераций авто-ревью на PR (например, стоп после 3 циклов с эскалацией владельцу) и единую сводку стоимости в комментарий PR.
+2. **Контроль бюджета токенов, циклов и Circuit Breakers** ✅ *(реализовано в v1.1)*
+   - Добавлены лимиты стоимости `--max-cost-usd` во все AI-workflows (`REVIEW_MAX_COST_USD`, `ADVERSARIAL_MAX_COST_USD`, `RETRO_MAX_COST_USD`, `EVALS_MAX_COST_USD`).
+   - В `review.yml` встроен circuit breaker (`REVIEW_MAX_ROUNDS`, по умолчанию 5): при достижении лимита раундов на ветке авто-ревью останавливается с эскалацией владельцу (перезапуск возможен вручную через `workflow_dispatch`).
 
-3. **Конфигурируемый единый файл политики (`.agentic-sdlc.json`)**
-   - *Сейчас:* настройки размазаны между `AGENTS.md`, `openspec/config.yaml`, GitHub Variables (`ISSUE_PREFIX`, `RUNS_ON`, `MUTATION_MIN`, `REVIEW_MODEL`) и шаблонами.
-   - *Улучшение:* ввести декларативный `sdlc.config.json` в корне проекта (single source of truth для трекера, моделей, порогов мутаций, языка, разрешённых доменов песочницы, правил авто-фикса) и команду `agentic-sdlc doctor` для валидации консистентности.
+3. **Конфигурируемый единый файл политики (`.agentic-sdlc.json`)** *(частично реализовано в v1.1)*
+   - *Сделано в v1.1:* введён `.agentic-sdlc.json` (версия, пресет, трекер, префикс, авторизация, стек) и команда `agentic-sdlc doctor`.
+   - *Дальше (v1.2):* расширить конфиг на разрешённые домены песочницы, кастомные модели и правила авто-фикса.
 
 ---
 
@@ -77,13 +77,11 @@
     - *Сейчас:* нет единой машиночитаемой метки происхождения коммитов и решений агентов.
     - *Улучшение:* опциональные Git trailers (`Agent-Role: implementer`, `Spec-Change: <name>`, `Auditor-Verdict: PASS`, `Model: ...`) для прозрачного аудита, откатов и аналитики качества по ролям и моделям.
 
-11. **Команда `agentic-sdlc doctor` и пресеты сложности (`lite` / `standard` / `strict`)**
-    - *Сейчас:* ставится сразу полный набор (OpenSpec + 4 workflow + 3 субагента + мутационный и состязательный гейты). Для пет-проекта или стартапа на ранней стадии это может быть избыточно.
-    - *Улучшение:*
-      - **`--preset lite`:** `AGENTS.md`, навыки (`sdlc-flow`, `anti-slop`, `karpathy-guidelines`), `ci.yml`, `review.yml`, `guard.mjs`.
-      - **`--preset standard` (по умолчанию):** полный OpenSpec + приёмочные гейты + `mutation.yml` + `review.yml` + `retro.yml`.
-      - **`--preset strict`:** + `adversarial.yml`, строгий `MUTATION_MIN=75`, lockfile для навыков и обязательная песочница.
-      - **`agentic-sdlc doctor`:** проверяет наличие секретов, валидность правил ветки, работоспособность `openspec`, `guard.mjs`, актуальность навыков и отсутствие дрейфа конфигов.
+11. **Команда `agentic-sdlc doctor` и пресеты сложности (`lite` / `standard` / `strict`)** ✅ *(реализовано в v1.1)*
+    - **`--preset lite`:** `AGENTS.md`, навыки, субагенты, `ci.yml`, `review.yml`, `guard.mjs`.
+    - **`--preset standard` (по умолчанию):** полный OpenSpec + приёмочные гейты + `mutation.yml` (60%) + `review.yml` + `retro.yml`.
+    - **`--preset strict`:** + `adversarial.yml` и строгий `MUTATION_MIN=75%`.
+    - **`agentic-sdlc doctor`:** 12 проверок, включая живой smoke-тест `guard.mjs`, поиск неразрешённых `{{…}}`, проверку лимитов `review.yml` и удалённых настроек GitHub (`--json` для CI).
 
 12. **Расширение экосистемы стеков и E2E / UI-приёмки**
     - *Сейчас:* из коробки детектятся Node/TS/Bun, Python, Go, Rust; приёмочные тесты — unit/integration уровня.
@@ -97,7 +95,7 @@
 
 | Фаза | Фокус | Ключевые задачи | Критерий готовности |
 |---|---|---|---|
-| **v1.1** | Надёжность и DX | `agentic-sdlc doctor`, пресеты (`lite`/`standard`/`strict`), лимиты стоимости в CI (`--max-cost-usd`) | Новый репозиторий подключается за 2 минуты; ревьюер не может уйти в бесконечный цикл |
+| **v1.1** ✅ | Надёжность и DX | `agentic-sdlc doctor`, пресеты (`lite`/`standard`/`strict`), `.agentic-sdlc.json`, лимиты стоимости (`--max-cost-usd`) и circuit breaker в `review.yml` | Реализовано |
 | **v1.2** | Безопасность и единый конфиг | `skills.lock.json` с SHA-пиннингом, `sdlc.config.json` | 100% воспроизводимая установка навыков без риска upstream prompt injection |
 | **v1.3** | Durability и качество проверок | Checkpoint состояния этапов, расширенные мутации + параллельный `mutation-check.mjs`, пакеты `go`/`rust` | Прерванная сессия возобновляется без повтора шагов; мутационный гейт быстрее в 3× |
 | **v2.0** | Мульти-харнесс и наблюдаемость | Генерация агентов под Claude/Codex/Gemini, кросс-модельный `adversarial`, метрики SLO и Git provenance trailers | Конвейер не привязан к одному вендору LLM, качество измеримо на каждом релизе |

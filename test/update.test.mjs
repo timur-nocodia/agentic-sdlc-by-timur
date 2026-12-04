@@ -41,25 +41,27 @@ test("AGENTS.md: старый раздел ролей заменяется, со
   assert.match(out, /## Навыки/);
 });
 
-test("review.yml: модель ревьюера добавляется один раз, заданную не трогаем", () => {
+test("review.yml: модель ревьюера и лимит стоимости добавляются один раз, заданную модель не трогаем", () => {
   const yml = "      - uses: anthropics/claude-code-action@v1\n        with:\n          claude_args: |\n            --max-turns 60\n";
   const out = patchReviewYml(yml);
-  assert.match(out, /claude_args: \|\n {12}--model \$\{\{ vars\.REVIEW_MODEL \|\| 'claude-opus-5-5' \}\}\n {12}--effort medium\n {12}--max-turns 60/);
+  assert.match(out, /claude_args: \|\n {12}--model \$\{\{ vars\.REVIEW_MODEL \|\| 'claude-opus-5-5' \}\}\n {12}--effort medium\n {12}--max-turns 60\n {12}--max-cost-usd \$\{\{ vars\.REVIEW_MAX_COST_USD \|\| '5' \}\}/);
   assert.equal(patchReviewYml(out), out);
   const own = patchReviewYml(yml.replace("--max-turns", "--model x\n            --max-turns"));
   assert.equal(own.match(/--model/g).length, 1);
   assert.match(own, /--model x/);
 });
 
-test("review.yml от старого init после update — такой же, как от init сейчас: REVIEW.md, итог ревью, красное важное", () => {
+test("review.yml от старого init после update получает REVIEW.md, итог ревью, красное важное и --max-cost-usd", () => {
   const vars = { INSTALL_STEPS: "      - run: npm ci", REVIEW_CHECKS: "`npm test`", REVIEW_VERDICT_STEPS, CLAUDE_AUTH_INPUT: claudeAuthInput("oauth") };
   const old = render(readFileSync(new URL("./fixtures/review-legacy.yml", import.meta.url), "utf8"), vars);
   const fresh = render(readFileSync(join(TEMPLATE, ".github/workflows/review.yml"), "utf8"), vars);
   const patched = patchReviewYml(old);
-  assert.equal(patched.trimEnd(), fresh.trimEnd());
   assert.equal(patchReviewYml(patched), patched);
-  assert.match(fresh, /Прочитай `REVIEW\.md`/);
-  assert.match(fresh, /важное" and \(\.fixed \| not\)/);
+  assert.match(patched, /Прочитай `REVIEW\.md`/);
+  assert.match(patched, /важное" and \(\.fixed \| not\)/);
+  assert.match(patched, /--max-cost-usd \$\{\{ vars\.REVIEW_MAX_COST_USD \|\| '5' \}\}/);
+  assert.match(fresh, /review-circuit-breaker/);
+  assert.match(fresh, /--max-cost-usd \$\{\{ vars\.REVIEW_MAX_COST_USD \|\| '5' \}\}/);
 });
 
 test("settings.json: свои ключи и хуки остаются, хук пакета не дублируется", () => {
@@ -89,14 +91,15 @@ test("applyUpdate: файлы пакета на месте, скрипт PR — 
 
 test("update ставит REVIEW.md и разбор недели; свой REVIEW.md и переписанный retro.yml проекта не трогает", () => {
   const repo = mkdtempSync(join(tmpdir(), "upd-"));
+  mkdirSync(join(repo, "openspec"), { recursive: true });
   mkdirSync(join(repo, ".github/workflows"), { recursive: true });
   writeFileSync(join(repo, ".github/workflows/review.yml"), readFileSync(new URL("./fixtures/review-legacy.yml", import.meta.url), "utf8"));
-  applyUpdate(TEMPLATE, repo, "1.0.0");
+  applyUpdate(TEMPLATE, repo, "1.1.0");
   assert.match(readFileSync(join(repo, "REVIEW.md"), "utf8"), /## Повторяющиеся замечания/);
   assert.match(readFileSync(join(repo, ".github/workflows/retro.yml"), "utf8"), /\[retro\]/);
   writeFileSync(join(repo, "REVIEW.md"), "свой");
   writeFileSync(join(repo, ".github/workflows/retro.yml"), "свой");
-  applyUpdate(TEMPLATE, repo, "1.0.1");
+  applyUpdate(TEMPLATE, repo, "1.1.1");
   assert.equal(readFileSync(join(repo, "REVIEW.md"), "utf8"), "свой");
   assert.equal(readFileSync(join(repo, ".github/workflows/retro.yml"), "utf8"), "свой");
 });
@@ -130,12 +133,12 @@ test("скрипты пакета импортируют process и console яв
 // Сторонние навыки в этих проверках не скачиваются.
 process.env.AGENTIC_SDLC_SKILLS_OFFLINE = "1";
 
-test("update ставит состязательного тестировщика под стек проекта, без сырых подстановок", () => {
+test("update в пресете strict ставит состязательного тестировщика и мутационный гейт под стек проекта, без сырых подстановок", () => {
   const repo = mkdtempSync(join(tmpdir(), "adv-"));
   writeFileSync(join(repo, "AGENTS.md"), OLD_AGENTS);
   writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "vitest run" }, devDependencies: { vitest: "4" } }));
   mkdirSync(join(repo, ".github/workflows"), { recursive: true });
-  applyUpdate(TEMPLATE, repo, "1.0.0");
+  applyUpdate(TEMPLATE, repo, "1.1.0", undefined, { preset: "strict" });
   const yml = readFileSync(join(repo, ".github/workflows/adversarial.yml"), "utf8");
   assert.doesNotMatch(yml, /(?<!\$)\{\{[A-Z_]+\}\}/);
   assert.match(yml, /ACCEPTANCE_CMD: npx vitest run/);
@@ -148,11 +151,12 @@ test("update ставит состязательного тестировщик�
 
 test("свой mutation.yml проекта (без отметки init) update не трогает", () => {
   const repo = mkdtempSync(join(tmpdir(), "own-"));
+  mkdirSync(join(repo, "openspec"), { recursive: true });
   writeFileSync(join(repo, "AGENTS.md"), OLD_AGENTS);
   writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "vitest run" }, devDependencies: { vitest: "4" } }));
   mkdirSync(join(repo, ".github/workflows"), { recursive: true });
   writeFileSync(join(repo, ".github/workflows/mutation.yml"), "name: mutation\n# Stryker проекта\n");
-  applyUpdate(TEMPLATE, repo, "1.0.0");
+  applyUpdate(TEMPLATE, repo, "1.1.0");
   assert.equal(readFileSync(join(repo, ".github/workflows/mutation.yml"), "utf8"), "name: mutation\n# Stryker проекта\n");
 });
 
